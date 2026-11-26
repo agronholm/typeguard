@@ -6,6 +6,12 @@ This library adheres to
 
 **UNRELEASED**
 
+- Fixed generator functions with a quoted return annotation (like
+  ``-> "Iterator[int]"``) raising ``TypeCheckError`` on exhaustion and not having
+  their yielded values checked, as the quoted annotation was not recognized as a
+  generator annotation
+  (`#651 <https://github.com/agronholm/typeguard/pull/651>`_; PR by @Yasser-Ameur)
+
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
   ``OrderedDict`` annotations; the key and value types were previously ignored, and a
   plain ``dict`` was accepted for any of them
