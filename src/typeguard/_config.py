@@ -35,12 +35,16 @@ class CollectionCheckStrategy(Enum):
 
     * ``AbstractSet``
     * ``ChainMap``
+    * ``Counter``
     * ``defaultdict``
     * ``Dict``
+    * ``ItemsView``
+    * ``KeysView``
     * ``List``
     * ``Mapping``
     * ``OrderedDict``
     * ``Set``
+    * ``ValuesView``
     * ``Tuple[<type>, ...]`` (arbitrarily sized tuples)
 
     Members:
