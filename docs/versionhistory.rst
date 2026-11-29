@@ -8,6 +8,44 @@ This library adheres to
 
 - Added support for checking ``TypeIs`` return values as booleans
   (`#616 <https://github.com/agronholm/typeguard/pull/616>`_; PR by @Skytuhua)
+- Fixed PEP 604 unions inside ``type[...]`` bypassing the union checker, causing
+  unions containing ``Any`` to reject valid classes and losing per-member errors
+  for other unions
+  (`#592 <https://github.com/agronholm/typeguard/pull/592>`_; PR by @vitalivo)
+
+- Fixed ``set`` and ``typing.Set`` annotations accepting ``frozenset`` and other
+  abstract set implementations that are not instances of ``set``
+  (`#594 <https://github.com/agronholm/typeguard/pull/594>`_; PR by @jakezwang)
+
+- Fixed non-parametrized type aliases wrapped in ``Annotated`` skipping type
+  checking, including aliases whose values have their own ``Annotated`` metadata
+  (`#610 <https://github.com/agronholm/typeguard/pull/610>`_; PR by @jwalith4418-Mj)
+
+- Fixed ``@typechecked`` silently skipping checks when an annotation refers to a
+  nonlocal bound to a falsy value (such as a class whose metaclass defines ``__bool__``)
+  (`#643 <https://github.com/agronholm/typeguard/pull/643>`_; PR by @feiiiiii5)
+
+- Fixed PyCharm flagging every argument of a ``@typechecked`` function as unexpected
+  (`#553 <https://github.com/agronholm/typeguard/issues/553>`_; PR by @tony1233200)
+
+- Fixed empty ``NamedTuple`` annotations accepting unrelated tuple instances
+  (`#614 <https://github.com/agronholm/typeguard/issues/614>`_; PR by @parijat1222q)
+
+- Fixed ``check_return_type()`` raising a bare ``KeyError: 'return'`` when used
+  inside a function without a return annotation; it now skips the check, matching
+  how ``check_argument_types()`` treats unannotated parameters
+  (`#609 <https://github.com/agronholm/typeguard/pull/609>`_; PR by @feiiiiii5)
+
+- Fixed a false ``TypeCheckError`` (or a leaked ``ValueError`` from a custom
+  ``__eq__``) when checking a callable whose keyword-only parameters have default
+  values, caused by comparing the default to ``Parameter.empty`` with ``==`` instead
+  of ``is`` (`#608 <https://github.com/agronholm/typeguard/pull/608>`_; PR by @feiiiiii5)
+
+**4.6.1** (2026-11-19)
+
+- Fixed documentation builds failing on references to removed typing APIs and older
+  typing object kinds by adding a legacy Python documentation inventory
+  (`#612 <https://github.com/agronholm/typeguard/issues/612>`_; PR by @parijat1222q)
 
 - Fixed ``ReadOnly`` (:pep:`705`) qualifiers on ``TypedDict`` items being left
   unwrapped, which caused the item's value type to skip type checking entirely

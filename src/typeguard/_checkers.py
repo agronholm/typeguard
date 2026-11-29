@@ -182,7 +182,7 @@ def check_callable(
                 param.name
                 for param in signature.parameters.values()
                 if param.kind == Parameter.KEYWORD_ONLY
-                and param.default == Parameter.empty
+                and param.default is Parameter.empty
             ]
             if unfulfilled_kwonlyargs:
                 raise TypeCheckError(
@@ -223,9 +223,8 @@ def check_mapping(
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
 ) -> None:
-    if origin_type is Dict or origin_type is dict:
-        if not isinstance(value, dict):
-            raise TypeCheckError("is not a dict")
+    if (origin_type is Dict or origin_type is dict) and not isinstance(value, dict):
+        raise TypeCheckError("is not a dict")
     if origin_type is MutableMapping or origin_type is collections.abc.MutableMapping:
         if not isinstance(value, collections.abc.MutableMapping):
             raise TypeCheckError("is not a mutable mapping")
@@ -363,7 +362,10 @@ def check_set(
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
 ) -> None:
-    if origin_type is frozenset:
+    if origin_type is set:
+        if not isinstance(value, set):
+            raise TypeCheckError("is not a set")
+    elif origin_type is frozenset:
         if not isinstance(value, frozenset):
             raise TypeCheckError("is not a frozenset")
     elif not isinstance(value, AbstractSet):
@@ -386,7 +388,7 @@ def check_tuple(
     memo: TypeCheckMemo,
 ) -> None:
     # Specialized check for NamedTuples
-    if field_types := getattr(origin_type, "__annotations__", None):
+    if (field_types := getattr(origin_type, "__annotations__", None)) is not None:
         if not isinstance(value, origin_type):
             raise TypeCheckError(
                 f"is not a named tuple of type {qualified_name(origin_type)}"
@@ -516,7 +518,7 @@ def check_class(
         check_protocol(value, expected_class, (), memo)
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
-    elif get_origin(expected_class) is Union:
+    elif get_origin(expected_class) in (Union, UnionType):
         errors: dict[str, TypeCheckError] = {}
         try:
             for arg in get_args(expected_class):
@@ -528,13 +530,12 @@ def check_class(
                     return
                 except TypeCheckError as exc:
                     errors[get_type_name(arg)] = exc
-            else:
-                formatted_errors = indent(
-                    "\n".join(f"{key}: {error}" for key, error in errors.items()), "  "
-                )
-                raise TypeCheckError(
-                    f"did not match any element in the union:\n{formatted_errors}"
-                )
+            formatted_errors = indent(
+                "\n".join(f"{key}: {error}" for key, error in errors.items()), "  "
+            )
+            raise TypeCheckError(
+                f"did not match any element in the union:\n{formatted_errors}"
+            )
         finally:
             del errors  # avoid creating ref cycle
     else:
@@ -548,6 +549,15 @@ def check_class(
             raise TypeCheckError(
                 f"is not a subclass of {qualified_name(expected_class)}"
             )
+
+
+def check_type_alias(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    check_type_internal(value, origin_type.__value__, memo)
 
 
 def check_newtype(
@@ -831,29 +841,31 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
         for param in subject_sig.parameters.values()
         if param.kind is Parameter.KEYWORD_ONLY
     }
-    if not subject_has_varkwargs:
-        # Check that the signature has at least the required keyword-only arguments, and
-        # no extra mandatory keyword-only arguments
-        if missing_kwonlyargs := [
+    # Check that the signature has at least the required keyword-only arguments, and
+    # no extra mandatory keyword-only arguments
+    if not subject_has_varkwargs and (
+        missing_kwonlyargs := [
             param.name
             for param in protocol_kwonlyargs.values()
             if param.name not in subject_kwonlyargs
-        ]:
-            raise TypeCheckError(
-                "is missing keyword-only arguments: " + ", ".join(missing_kwonlyargs)
-            )
+        ]
+    ):
+        raise TypeCheckError(
+            "is missing keyword-only arguments: " + ", ".join(missing_kwonlyargs)
+        )
 
-    if not protocol_has_varkwargs:
-        if extra_kwonlyargs := [
+    if not protocol_has_varkwargs and (
+        extra_kwonlyargs := [
             param.name
             for param in subject_kwonlyargs.values()
             if param.default is Parameter.empty
             and param.name not in protocol_kwonlyargs
-        ]:
-            raise TypeCheckError(
-                "has mandatory keyword-only arguments not present in the protocol: "
-                + ", ".join(extra_kwonlyargs)
-            )
+        ]
+    ):
+        raise TypeCheckError(
+            "has mandatory keyword-only arguments not present in the protocol: "
+            + ", ".join(extra_kwonlyargs)
+        )
 
 
 def check_protocol(
@@ -1024,7 +1036,7 @@ def check_type_internal(
     if isclass(origin_type):
         if not isinstance(value, origin_type):
             raise TypeCheckError(f"is not an instance of {qualified_name(origin_type)}")
-    elif type(origin_type) is str:  # noqa: E721
+    elif type(origin_type) is str:
         warnings.warn(
             f"Skipping type check against {origin_type!r}; this looks like a "
             f"string-form forward reference imported from another module",
@@ -1113,6 +1125,8 @@ def builtin_checker_lookup(
         return check_paramspec
     elif isinstance(origin_type, TypeVar):
         return check_typevar
+    elif type(origin_type) in type_alias_types and not args:
+        return check_type_alias
     elif origin_type.__class__ is NewType:
         return check_newtype
     elif isinstance(origin_type, _sentinel_types):
@@ -1138,7 +1152,7 @@ def load_plugins() -> None:
     for ep in entry_points(group="typeguard.checker_lookup"):
         try:
             plugin = ep.load()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             warnings.warn(
                 f"Failed to load plugin {ep.name!r}: {qualified_name(exc)}: {exc}",
                 stacklevel=2,
