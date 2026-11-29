@@ -6,6 +6,11 @@ This library adheres to
 
 **UNRELEASED**
 
+- Added type checking of ``Pattern`` and ``Match`` annotations; the ``str``/``bytes``
+  argument was previously ignored, so ``Pattern[str]`` accepted a pattern compiled from
+  bytes, and neither was checked against the wrong kind of object
+  (`#576 <https://github.com/agronholm/typeguard/pull/576>`_; PR by @RavSinghChandan)
+
 - Added type checking of the contents of ``Counter`` annotations; the key type was
   previously ignored, and a plain ``dict`` was accepted as a ``Counter``
   (`#575 <https://github.com/agronholm/typeguard/pull/575>`_; PR by @RavSinghChandan)
