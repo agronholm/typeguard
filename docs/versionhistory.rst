@@ -6,6 +6,9 @@ This library adheres to
 
 **UNRELEASED**
 
+- Added support for checking ``TypeIs`` return values as booleans
+  (`#616 <https://github.com/agronholm/typeguard/pull/616>`_; PR by @Skytuhua)
+
 - Fixed PEP 604 unions inside ``type[...]`` bypassing the union checker, causing
   unions containing ``Any`` to reject valid classes and losing per-member errors
   for other unions
