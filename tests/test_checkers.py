@@ -1427,6 +1427,16 @@ class TestType:
     def test_parametrized_value(self):
         check_type(list[str], type[list[str]])
 
+    @pytest.mark.parametrize("annotation", [Type[None], type[None]])
+    def test_none(self, annotation):
+        check_type(type(None), annotation)
+
+    @pytest.mark.parametrize("annotation", [Type[None], type[None]])
+    def test_none_fail(self, annotation):
+        pytest.raises(TypeCheckError, check_type, int, annotation).match(
+            "class int is not a subclass of NoneType"
+        )
+
     @pytest.mark.parametrize(
         "value", [pytest.param(str, id="str"), pytest.param(int, id="int")]
     )
