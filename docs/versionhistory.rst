@@ -10,6 +10,7 @@ This library adheres to
   unions containing ``Any`` to reject valid classes and losing per-member errors
   for other unions
   (`#592 <https://github.com/agronholm/typeguard/pull/592>`_; PR by @vitalivo)
+
 - Fixed ``set`` and ``typing.Set`` annotations accepting ``frozenset`` and other
   abstract set implementations that are not instances of ``set``
   (`#594 <https://github.com/agronholm/typeguard/pull/594>`_; PR by @jakezwang)
