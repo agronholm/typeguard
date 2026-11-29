@@ -42,8 +42,10 @@ class CollectionCheckStrategy(Enum):
     * ``KeysView``
     * ``List``
     * ``Mapping``
+    * ``MappingProxyType``
     * ``OrderedDict``
     * ``Set``
+    * ``UserDict``
     * ``ValuesView``
     * ``Tuple[<type>, ...]`` (arbitrarily sized tuples)
 

@@ -602,6 +602,53 @@ class TestMappingSubclasses:
             ).match("is not an instance of int")
 
 
+class TestUserDictAndMappingProxy:
+    @pytest.mark.parametrize(
+        ("annotation", "factory", "type_name"),
+        [
+            pytest.param(
+                collections.UserDict[str, int],
+                collections.UserDict,
+                "collections.UserDict",
+                id="userdict",
+            ),
+            pytest.param(
+                types.MappingProxyType[str, int],
+                types.MappingProxyType,
+                "mappingproxy",
+                id="mappingproxy",
+            ),
+        ],
+    )
+    class TestEach:
+        def test_valid(self, annotation, factory, type_name):
+            check_type(factory({"aa": 1}), annotation)
+
+        def test_bad_key_type(self, annotation, factory, type_name):
+            pytest.raises(
+                TypeCheckError, check_type, factory({1: 2}), annotation
+            ).match("is not an instance of str")
+
+        def test_bad_value_type(self, annotation, factory, type_name):
+            pytest.raises(
+                TypeCheckError, check_type, factory({"aa": "bb"}), annotation
+            ).match("is not an instance of int")
+
+        def test_plain_dict_is_rejected(self, annotation, factory, type_name):
+            pytest.raises(TypeCheckError, check_type, {"aa": 1}, annotation).match(
+                f"dict is not an instance of {type_name}"
+            )
+
+        def test_full_check_fail(self, annotation, factory, type_name):
+            pytest.raises(
+                TypeCheckError,
+                check_type,
+                factory({"aa": 1, "bb": "x"}),
+                annotation,
+                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+            ).match("is not an instance of int")
+
+
 class TestTypedDict:
     @pytest.mark.parametrize(
         "value, total, error_re",
