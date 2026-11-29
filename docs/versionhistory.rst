@@ -6,6 +6,9 @@ This library adheres to
 
 **UNRELEASED**
 
+- Fixed PyCharm flagging every argument of a ``@typechecked`` function as unexpected
+  (`#553 <https://github.com/agronholm/typeguard/issues/553>`_; PR by @tony1233200)
+
 - Fixed empty ``NamedTuple`` annotations accepting unrelated tuple instances
   (`#614 <https://github.com/agronholm/typeguard/issues/614>`_; PR by @parijat1222q)
 
