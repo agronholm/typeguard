@@ -210,7 +210,7 @@ The following types from the standard library have specialized support:
        | :class:`typing.Type`
      -
    * - | :class:`typing.TypeGuard`
-       | :class:`typing.TypeIs`
+       | :data:`typing.TypeIs`
      - Checked as :class:`bool`
    * - :class:`typing.TypedDict`
      - Contents are typechecked; On Python 3.8 and earlier, ``total`` from superclasses
