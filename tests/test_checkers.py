@@ -39,6 +39,7 @@ from typing import (
     ParamSpec,
     Pattern,
     Protocol,
+    Reversible,
     Sequence,
     Set,
     Sized,
@@ -1001,6 +1002,61 @@ class TestItemsView:
             ItemsView[str, int],
             collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
         ).match("dict_items is not an instance of int")
+
+
+class TestCollectionAndReversible:
+    @pytest.mark.parametrize(
+        ("annotation", "message"),
+        [
+            pytest.param(Collection, "collections.abc.Collection", id="collection"),
+            pytest.param(Reversible, "collections.abc.Reversible", id="reversible"),
+        ],
+    )
+    class TestEach:
+        def test_bad_type(self, annotation, message):
+            pytest.raises(TypeCheckError, check_type, 5, annotation[int]).match(
+                f"int is not an instance of {message}"
+            )
+
+        @pytest.mark.parametrize(
+            "value",
+            [
+                pytest.param([1, 2], id="list"),
+                pytest.param((1, 2), id="tuple"),
+                pytest.param({1: "a"}, id="dict"),
+                pytest.param(range(3), id="range"),
+            ],
+        )
+        def test_valid(self, annotation, message, value):
+            check_type(value, annotation[int])
+
+        def test_unparametrized(self, annotation, message):
+            check_type([1, "a"], annotation)
+
+        def test_empty(self, annotation, message):
+            check_type([], annotation[int])
+
+        def test_first_check_fail(self, annotation, message):
+            pytest.raises(TypeCheckError, check_type, ["bb"], annotation[int]).match(
+                "list is not an instance of int"
+            )
+
+        def test_full_check_fail(self, annotation, message):
+            pytest.raises(
+                TypeCheckError,
+                check_type,
+                [1, 2, "bb"],
+                annotation[int],
+                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+            ).match("list is not an instance of int")
+
+    def test_set_is_not_reversible(self):
+        pytest.raises(TypeCheckError, check_type, {1, 2}, Reversible[int]).match(
+            "set is not an instance of collections.abc.Reversible"
+        )
+
+    def test_set_is_a_collection(self):
+        check_type({1, 2}, Collection[int])
 
 
 class TestSequence:
