@@ -6,9 +6,10 @@ This library adheres to
 
 **UNRELEASED**
 
-- Fixed ``@typechecked`` silently skipping argument and return checks when an annotation
-  refers to a nonlocal bound to a falsy value (such as a class whose metaclass defines
-  ``__bool__``); the captured value was replaced with an unresolved forward reference
+- Fixed ``@typechecked`` silently skipping checks when an annotation refers to a
+  nonlocal bound to a falsy value (such as a class whose metaclass defines ``__bool__``)
+  (`#643 <https://github.com/agronholm/typeguard/pull/643>`_; PR by @feiiiiii5)
+
 - Fixed PyCharm flagging every argument of a ``@typechecked`` function as unexpected
   (`#553 <https://github.com/agronholm/typeguard/issues/553>`_; PR by @tony1233200)
 
