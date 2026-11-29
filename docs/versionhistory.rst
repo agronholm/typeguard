@@ -6,6 +6,11 @@ This library adheres to
 
 **UNRELEASED**
 
+- Added type checking of the contents of dictionary view annotations
+  (``KeysView``, ``ValuesView`` and ``ItemsView``); the item types were previously
+  ignored
+  (`#573 <https://github.com/agronholm/typeguard/pull/573>`_; PR by @RavSinghChandan)
+
 - Added support for checking ``TypeIs`` return values as booleans
   (`#616 <https://github.com/agronholm/typeguard/pull/616>`_; PR by @Skytuhua)
 
