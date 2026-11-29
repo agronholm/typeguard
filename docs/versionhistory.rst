@@ -6,6 +6,11 @@ This library adheres to
 
 **UNRELEASED**
 
+- Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
+  ``OrderedDict`` annotations; the key and value types were previously ignored, and a
+  plain ``dict`` was accepted for any of them
+  (`#574 <https://github.com/agronholm/typeguard/pull/574>`_; PR by @RavSinghChandan)
+
 - Added type checking of ``Pattern`` and ``Match`` annotations; the ``str``/``bytes``
   argument was previously ignored, so ``Pattern[str]`` accepted a pattern compiled from
   bytes, and neither was checked against the wrong kind of object
