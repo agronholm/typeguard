@@ -8,6 +8,8 @@ This library adheres to
 
 - Added type checking of the contents of ``Counter`` annotations; the key type was
   previously ignored, and a plain ``dict`` was accepted as a ``Counter``
+  (`#575 <https://github.com/agronholm/typeguard/pull/575>`_; PR by @RavSinghChandan)
+
 - Added type checking of the contents of dictionary view annotations
   (``KeysView``, ``ValuesView`` and ``ItemsView``); the item types were previously
   ignored
