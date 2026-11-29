@@ -22,8 +22,11 @@ from typing import (
     Any,
     BinaryIO,
     Callable,
+    Counter,
     Dict,
     ForwardRef,
+    ItemsView,
+    KeysView,
     List,
     Match,
     NewType,
@@ -35,6 +38,7 @@ from typing import (
     TypeGuard,
     TypeVar,
     Union,
+    ValuesView,
 )
 from unittest.mock import Mock
 
@@ -220,6 +224,26 @@ def check_callable(
                 )
 
 
+def check_counter(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.Counter):
+        raise TypeCheckError("is not a Counter")
+
+    # Counter takes a single argument for the key; the values are always ints
+    if args and args != (Any,):
+        samples = memo.config.collection_check_strategy.iterate_samples(value)
+        for key in samples:
+            try:
+                check_type_internal(key, args[0], memo)
+            except TypeCheckError as exc:
+                exc.append_path_element(f"key {key!r}")
+                raise
+
+
 def check_pattern_or_match(
     value: Any,
     origin_type: Any,
@@ -365,6 +389,55 @@ def check_list(
                 raise
 
 
+def check_keys_or_values_view(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if origin_type in (KeysView, collections.abc.KeysView):
+        if not isinstance(value, collections.abc.KeysView):
+            raise TypeCheckError("is not a keys view")
+    elif not isinstance(value, collections.abc.ValuesView):
+        raise TypeCheckError("is not a values view")
+
+    if args and args != (Any,):
+        samples = memo.config.collection_check_strategy.iterate_samples(value)
+        for v in samples:
+            try:
+                check_type_internal(v, args[0], memo)
+            except TypeCheckError as exc:
+                exc.append_path_element(f"[{v!r}]")
+                raise
+
+
+def check_items_view(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.abc.ItemsView):
+        raise TypeCheckError("is not an items view")
+
+    if args:
+        key_type, value_type = args
+        if key_type is not Any or value_type is not Any:
+            samples = memo.config.collection_check_strategy.iterate_samples(value)
+            for k, v in samples:
+                try:
+                    check_type_internal(k, key_type, memo)
+                except TypeCheckError as exc:
+                    exc.append_path_element(f"key {k!r}")
+                    raise
+
+                try:
+                    check_type_internal(v, value_type, memo)
+                except TypeCheckError as exc:
+                    exc.append_path_element(f"value of key {k!r}")
+                    raise
+
+
 def check_sequence(
     value: Any,
     origin_type: Any,
@@ -390,7 +463,10 @@ def check_set(
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
 ) -> None:
-    if origin_type is frozenset:
+    if origin_type is set:
+        if not isinstance(value, set):
+            raise TypeCheckError("is not a set")
+    elif origin_type is frozenset:
         if not isinstance(value, frozenset):
             raise TypeCheckError("is not a frozenset")
     elif not isinstance(value, AbstractSet):
@@ -543,7 +619,7 @@ def check_class(
         check_protocol(value, expected_class, (), memo)
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
-    elif get_origin(expected_class) is Union:
+    elif get_origin(expected_class) in (Union, UnionType):
         errors: dict[str, TypeCheckError] = {}
         try:
             for arg in get_args(expected_class):
@@ -574,6 +650,15 @@ def check_class(
             raise TypeCheckError(
                 f"is not a subclass of {qualified_name(expected_class)}"
             )
+
+
+def check_type_alias(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    check_type_internal(value, origin_type.__value__, memo)
 
 
 def check_newtype(
@@ -1076,6 +1161,10 @@ origin_type_checkers: dict[
     float: check_number,
     frozenset: check_set,
     IO: check_io,
+    collections.abc.ItemsView: check_items_view,
+    ItemsView: check_items_view,
+    collections.abc.KeysView: check_keys_or_values_view,
+    KeysView: check_keys_or_values_view,
     list: check_list,
     List: check_list,
     typing.Literal: check_literal,
@@ -1086,6 +1175,8 @@ origin_type_checkers: dict[
     None: check_none,
     re.Pattern: check_pattern_or_match,
     Pattern: check_pattern_or_match,
+    collections.Counter: check_counter,
+    Counter: check_counter,
     collections.abc.Mapping: check_mapping,
     collections.abc.MutableMapping: check_mapping,
     Sequence: check_sequence,
@@ -1099,6 +1190,8 @@ origin_type_checkers: dict[
     type: check_class,
     Type: check_class,
     TypeGuard: check_typeguard,
+    collections.abc.ValuesView: check_keys_or_values_view,
+    ValuesView: check_keys_or_values_view,
     Union: check_union,
     UnionType: check_uniontype,
     # On some versions of Python, these may simply be re-exports from "typing",
@@ -1108,12 +1201,16 @@ origin_type_checkers: dict[
     typing_extensions.LiteralString: check_literal_string,
     typing_extensions.Self: check_self,
     typing_extensions.TypeGuard: check_typeguard,
+    typing_extensions.TypeIs: check_typeguard,
 }
 
 if sys.version_info >= (3, 11):
     origin_type_checkers.update(
         {typing.LiteralString: check_literal_string, typing.Self: check_self}
     )
+
+if sys.version_info >= (3, 13):
+    origin_type_checkers[typing.TypeIs] = check_typeguard
 
 if sys.version_info >= (3, 12):
     type_alias_types = (typing_extensions.TypeAliasType, typing.TypeAliasType)
@@ -1141,6 +1238,8 @@ def builtin_checker_lookup(
         return check_paramspec
     elif isinstance(origin_type, TypeVar):
         return check_typevar
+    elif type(origin_type) in type_alias_types and not args:
+        return check_type_alias
     elif origin_type.__class__ is NewType:
         return check_newtype
     elif isinstance(origin_type, _sentinel_types):
