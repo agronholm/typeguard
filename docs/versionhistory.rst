@@ -9,6 +9,7 @@ This library adheres to
 - Fixed ``set`` and ``typing.Set`` annotations accepting ``frozenset`` and other
   abstract set implementations that are not instances of ``set``
   (`#594 <https://github.com/agronholm/typeguard/pull/594>`_; PR by @jakezwang)
+
 - Fixed non-parametrized type aliases wrapped in ``Annotated`` skipping type
   checking, including aliases whose values have their own ``Annotated`` metadata
   (`#610 <https://github.com/agronholm/typeguard/pull/610>`_; PR by @jwalith4418-Mj)
