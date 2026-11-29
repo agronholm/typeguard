@@ -9,6 +9,28 @@ This library adheres to
 - Added type checking of the contents of dictionary view annotations
   (``KeysView``, ``ValuesView`` and ``ItemsView``); the item types were previously
   ignored
+- Added support for checking ``TypeIs`` return values as booleans
+  (`#616 <https://github.com/agronholm/typeguard/pull/616>`_; PR by @Skytuhua)
+
+- Fixed PEP 604 unions inside ``type[...]`` bypassing the union checker, causing
+  unions containing ``Any`` to reject valid classes and losing per-member errors
+  for other unions
+  (`#592 <https://github.com/agronholm/typeguard/pull/592>`_; PR by @vitalivo)
+
+- Fixed ``set`` and ``typing.Set`` annotations accepting ``frozenset`` and other
+  abstract set implementations that are not instances of ``set``
+  (`#594 <https://github.com/agronholm/typeguard/pull/594>`_; PR by @jakezwang)
+
+- Fixed non-parametrized type aliases wrapped in ``Annotated`` skipping type
+  checking, including aliases whose values have their own ``Annotated`` metadata
+  (`#610 <https://github.com/agronholm/typeguard/pull/610>`_; PR by @jwalith4418-Mj)
+
+- Fixed ``@typechecked`` silently skipping checks when an annotation refers to a
+  nonlocal bound to a falsy value (such as a class whose metaclass defines ``__bool__``)
+  (`#643 <https://github.com/agronholm/typeguard/pull/643>`_; PR by @feiiiiii5)
+
+- Fixed PyCharm flagging every argument of a ``@typechecked`` function as unexpected
+  (`#553 <https://github.com/agronholm/typeguard/issues/553>`_; PR by @tony1233200)
 
 - Fixed empty ``NamedTuple`` annotations accepting unrelated tuple instances
   (`#614 <https://github.com/agronholm/typeguard/issues/614>`_; PR by @parijat1222q)

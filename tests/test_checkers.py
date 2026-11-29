@@ -907,6 +907,11 @@ class TestSequence:
 
 
 class TestAbstractSet:
+    @pytest.mark.parametrize("value", [frozenset({1}), {1: "value"}.keys()])
+    @pytest.mark.parametrize("annotation", [AbstractSet[int], collections.abc.Set[int]])
+    def test_immutable_set(self, value, annotation):
+        check_type(value, annotation)
+
     def test_custom_type(self):
         class DummySet(AbstractSet[int]):
             def __contains__(self, x: object) -> bool:
@@ -942,6 +947,21 @@ class TestAbstractSet:
 
 
 class TestSet:
+    @pytest.mark.parametrize("annotation", [set, Set, set[int], Set[int]])
+    @pytest.mark.parametrize(
+        "value", [frozenset(), frozenset({1}), {1: "value"}.keys()]
+    )
+    def test_non_set(self, value, annotation):
+        with pytest.raises(TypeCheckError, match="is not a set"):
+            check_type(value, annotation)
+
+    @pytest.mark.parametrize("annotation", [set, Set, set[int], Set[int]])
+    def test_subclass(self, annotation):
+        class CustomSet(set):
+            pass
+
+        check_type(CustomSet({1}), annotation)
+
     def test_bad_type(self):
         pytest.raises(TypeCheckError, check_type, 5, Set[int]).match("int is not a set")
 
@@ -1282,8 +1302,15 @@ class TestType:
     @pytest.mark.parametrize(
         "value", [pytest.param(str, id="str"), pytest.param(int, id="int")]
     )
-    def test_union(self, value):
-        check_type(value, Type[Union[str, int, list]])
+    @pytest.mark.parametrize(
+        "annotation", [Type[Union[str, int, list]], type[str | int | list]]
+    )
+    def test_union(self, value, annotation):
+        check_type(value, annotation)
+
+    @pytest.mark.parametrize("annotation", [type[str | Any], type[Any | str]])
+    def test_uniontype_any(self, annotation):
+        check_type(list, annotation)
 
     def test_union_any(self):
         check_type(list, Type[Union[str, int, Any]])
@@ -1291,10 +1318,11 @@ class TestType:
     def test_any(self):
         check_type(list, Type[Any])
 
-    def test_union_fail(self):
-        pytest.raises(
-            TypeCheckError, check_type, dict, Type[Union[str, int, list]]
-        ).match(
+    @pytest.mark.parametrize(
+        "annotation", [Type[Union[str, int, list]], type[str | int | list]]
+    )
+    def test_union_fail(self, annotation):
+        pytest.raises(TypeCheckError, check_type, dict, annotation).match(
             "class dict did not match any element in the union:\n"
             "  str: is not a subclass of str\n"
             "  int: is not a subclass of int\n"
@@ -1825,6 +1853,36 @@ class TestAnnotated:
             "int is not an instance of str"
         )
 
+    @pytest.mark.parametrize("alias_value", [int, Annotated[int, "inner"]])
+    def test_type_alias(self, typing_provider, alias_value):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        alias = typing_provider.TypeAliasType("Alias", alias_value)
+        annotation = Annotated[alias, "outer"]
+        assert check_type(1, annotation) == 1
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", annotation)
+
+    def test_type_alias_metadata(self, typing_provider, monkeypatch):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        alias = typing_provider.TypeAliasType("Alias", Annotated[int, "inner"])
+        seen = []
+
+        def lookup(origin_type, args, extras):
+            seen.append((origin_type, extras))
+
+        from typeguard import checker_lookup_functions
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup, *checker_lookup_functions],
+        )
+        check_type(1, Annotated[alias, "outer"])
+        assert seen == [(alias, ("outer",)), (int, ("inner",))]
+
 
 class TestLiteralString:
     def test_valid(self):
@@ -1844,6 +1902,23 @@ class TestTypeGuard:
         pytest.raises(TypeCheckError, check_type, 1, TypeGuard).match(
             "int is not an instance of bool"
         )
+
+
+class TestTypeIs:
+    @pytest.mark.parametrize("value", [True, False])
+    def test_valid(self, value, typing_provider):
+        if not hasattr(typing_provider, "TypeIs"):
+            pytest.skip(f"'TypeIs' not found in {typing_provider.__name__!r}")
+
+        check_type(value, typing_provider.TypeIs[int])
+
+    @pytest.mark.parametrize("value", [1, "truthy", None])
+    def test_fail(self, value, typing_provider):
+        if not hasattr(typing_provider, "TypeIs"):
+            pytest.skip(f"'TypeIs' not found in {typing_provider.__name__!r}")
+
+        with pytest.raises(TypeCheckError, match="is not an instance of bool"):
+            check_type(value, typing_provider.TypeIs[int])
 
 
 @pytest.mark.parametrize(
