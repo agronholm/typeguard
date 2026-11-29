@@ -9,6 +9,12 @@ This library adheres to
 - Fixed non-parametrized type aliases wrapped in ``Annotated`` skipping type
   checking, including aliases whose values have their own ``Annotated`` metadata
   (`#610 <https://github.com/agronholm/typeguard/pull/610>`_; PR by @jwalith4418-Mj)
+- Fixed ``@typechecked`` silently skipping checks when an annotation refers to a
+  nonlocal bound to a falsy value (such as a class whose metaclass defines ``__bool__``)
+  (`#643 <https://github.com/agronholm/typeguard/pull/643>`_; PR by @feiiiiii5)
+
+- Fixed PyCharm flagging every argument of a ``@typechecked`` function as unexpected
+  (`#553 <https://github.com/agronholm/typeguard/issues/553>`_; PR by @tony1233200)
 
 - Fixed empty ``NamedTuple`` annotations accepting unrelated tuple instances
   (`#614 <https://github.com/agronholm/typeguard/issues/614>`_; PR by @parijat1222q)
