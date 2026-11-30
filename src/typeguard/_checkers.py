@@ -25,6 +25,7 @@ from typing import (
     ChainMap,
     Counter,
     DefaultDict,
+    Deque,
     Dict,
     ForwardRef,
     ItemsView,
@@ -452,6 +453,25 @@ def check_items_view(
                 except TypeCheckError as exc:
                     exc.append_path_element(f"value of key {k!r}")
                     raise
+
+
+def check_deque(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.deque):
+        raise TypeCheckError("is not a deque")
+
+    if args and args != (Any,):
+        samples = memo.config.collection_check_strategy.iterate_samples(value)
+        for i, v in enumerate(samples):
+            try:
+                check_type_internal(v, args[0], memo)
+            except TypeCheckError as exc:
+                exc.append_path_element(f"item {i}")
+                raise
 
 
 def check_sequence(
@@ -1195,6 +1215,8 @@ origin_type_checkers: dict[
     Counter: check_counter,
     collections.abc.Mapping: check_mapping,
     collections.abc.MutableMapping: check_mapping,
+    collections.deque: check_deque,
+    Deque: check_deque,
     collections.ChainMap: check_mapping,
     ChainMap: check_mapping,
     collections.defaultdict: check_mapping,
