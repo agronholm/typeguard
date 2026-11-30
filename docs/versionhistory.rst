@@ -9,6 +9,48 @@ This library adheres to
 - Added type checking of the contents of ``deque`` annotations
   (``Deque[int]``/``collections.deque[int]``); the item type was previously ignored
 
+- Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
+  ``OrderedDict`` annotations; the key and value types were previously ignored, and a
+  plain ``dict`` was accepted for any of them
+  (`#574 <https://github.com/agronholm/typeguard/pull/574>`_; PR by @RavSinghChandan)
+
+- Added type checking of ``Pattern`` and ``Match`` annotations; the ``str``/``bytes``
+  argument was previously ignored, so ``Pattern[str]`` accepted a pattern compiled from
+  bytes, and neither was checked against the wrong kind of object
+  (`#576 <https://github.com/agronholm/typeguard/pull/576>`_; PR by @RavSinghChandan)
+
+- Added type checking of the contents of ``Counter`` annotations; the key type was
+  previously ignored, and a plain ``dict`` was accepted as a ``Counter``
+  (`#575 <https://github.com/agronholm/typeguard/pull/575>`_; PR by @RavSinghChandan)
+
+- Added type checking of the contents of dictionary view annotations
+  (``KeysView``, ``ValuesView`` and ``ItemsView``); the item types were previously
+  ignored
+  (`#573 <https://github.com/agronholm/typeguard/pull/573>`_; PR by @RavSinghChandan)
+
+- Added support for checking ``TypeIs`` return values as booleans
+  (`#616 <https://github.com/agronholm/typeguard/pull/616>`_; PR by @Skytuhua)
+
+- Fixed PEP 604 unions inside ``type[...]`` bypassing the union checker, causing
+  unions containing ``Any`` to reject valid classes and losing per-member errors
+  for other unions
+  (`#592 <https://github.com/agronholm/typeguard/pull/592>`_; PR by @vitalivo)
+
+- Fixed ``set`` and ``typing.Set`` annotations accepting ``frozenset`` and other
+  abstract set implementations that are not instances of ``set``
+  (`#594 <https://github.com/agronholm/typeguard/pull/594>`_; PR by @jakezwang)
+
+- Fixed non-parametrized type aliases wrapped in ``Annotated`` skipping type
+  checking, including aliases whose values have their own ``Annotated`` metadata
+  (`#610 <https://github.com/agronholm/typeguard/pull/610>`_; PR by @jwalith4418-Mj)
+
+- Fixed ``@typechecked`` silently skipping checks when an annotation refers to a
+  nonlocal bound to a falsy value (such as a class whose metaclass defines ``__bool__``)
+  (`#643 <https://github.com/agronholm/typeguard/pull/643>`_; PR by @feiiiiii5)
+
+- Fixed PyCharm flagging every argument of a ``@typechecked`` function as unexpected
+  (`#553 <https://github.com/agronholm/typeguard/issues/553>`_; PR by @tony1233200)
+
 - Fixed empty ``NamedTuple`` annotations accepting unrelated tuple instances
   (`#614 <https://github.com/agronholm/typeguard/issues/614>`_; PR by @parijat1222q)
 
