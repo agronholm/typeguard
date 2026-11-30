@@ -1428,6 +1428,41 @@ class TestType:
         check_type(list[str], type[list[str]])
 
     @pytest.mark.parametrize(
+        "annotation",
+        [
+            pytest.param(Type[Annotated[Parent, "meta"]], id="Type"),
+            pytest.param(type[Annotated[Parent, "meta"]], id="type"),
+        ],
+    )
+    def test_annotated(self, annotation):
+        check_type(Child, annotation)
+
+    def test_annotated_fail(self):
+        pytest.raises(
+            TypeCheckError, check_type, int, type[Annotated[str, "meta"]]
+        ).match("class int is not a subclass of str")
+
+    def test_annotated_union(self):
+        check_type(int, type[Annotated[Union[int, str], "meta"]])
+
+    @pytest.mark.parametrize(
+        "alias_value",
+        [
+            pytest.param(Parent, id="plain"),
+            pytest.param(Annotated[Parent, "inner"], id="annotated"),
+        ],
+    )
+    def test_annotated_type_alias(self, typing_provider, alias_value):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        alias = typing_provider.TypeAliasType("Alias", alias_value)
+        for annotation in (type[alias], type[Annotated[alias, "outer"]]):
+            check_type(Child, annotation)
+            with pytest.raises(TypeCheckError, match="is not a subclass of"):
+                check_type(int, annotation)
+
+    @pytest.mark.parametrize(
         "value", [pytest.param(str, id="str"), pytest.param(int, id="int")]
     )
     @pytest.mark.parametrize(
