@@ -279,6 +279,8 @@ _concrete_mapping_types: dict[Any, type] = {
     collections.defaultdict: collections.defaultdict,
     OrderedDict: collections.OrderedDict,
     collections.OrderedDict: collections.OrderedDict,
+    collections.UserDict: collections.UserDict,
+    types.MappingProxyType: types.MappingProxyType,
 }
 
 
@@ -1201,6 +1203,8 @@ origin_type_checkers: dict[
     DefaultDict: check_mapping,
     collections.OrderedDict: check_mapping,
     OrderedDict: check_mapping,
+    collections.UserDict: check_mapping,
+    types.MappingProxyType: check_mapping,
     Sequence: check_sequence,
     collections.abc.Sequence: check_sequence,
     collections.abc.Set: check_set,
