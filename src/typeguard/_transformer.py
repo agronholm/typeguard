@@ -526,6 +526,17 @@ class TypeguardTransformer(NodeTransformer):
                 # Extract yield, send and return types where possible from a subscripted
                 # annotation like Generator[int, str, bool]
                 return_annotation = deepcopy(node.returns)
+                if (
+                    detector.contains_yields
+                    and isinstance(return_annotation, Constant)
+                    and isinstance(return_annotation.value, str)
+                ):
+                    # A quoted annotation is a forward reference to the real one
+                    return_annotation = copy_location(
+                        ast.parse(return_annotation.value, mode="eval").body,
+                        return_annotation,
+                    )
+
                 if detector.contains_yields and new_memo.name_matches(
                     return_annotation, *generator_names
                 ):
