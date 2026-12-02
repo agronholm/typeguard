@@ -25,6 +25,7 @@ from ast import (
     FloorDiv,
     FunctionDef,
     If,
+    IfExp,
     Import,
     ImportFrom,
     List,
@@ -350,6 +351,7 @@ class AnnotationTransformer(NodeTransformer):
         self.transformer = transformer
         self._memo = transformer._memo
         self._level = 0
+        self._preserve_forward_refs = False
 
     def visit(self, node: AST) -> Any:
         # Don't process Literals
@@ -401,6 +403,50 @@ class AnnotationTransformer(NodeTransformer):
         if self._memo.is_ignored_name(node.value):
             return None
 
+        if (
+            not self._preserve_forward_refs
+            and isinstance(node.slice, Tuple)
+            and self._memo.name_matches(
+                node.value, "typing.Callable", "collections.abc.Callable"
+            )
+            and any(
+                isinstance(item, Constant) and isinstance(item.value, str)
+                for item in walk(node.slice)
+            )
+        ):
+            # Check the actual factory. An imported Callable alias can later be
+            # rebound to a type that checks its type arguments.
+            self._preserve_forward_refs = True
+            try:
+                quoted = self._visit_subscript(deepcopy(node))
+            finally:
+                self._preserve_forward_refs = False
+            ordinary = self._visit_subscript(node)
+            if isinstance(quoted, Subscript) and isinstance(ordinary, expr):
+                if ast.dump(quoted) == ast.dump(ordinary):
+                    return ordinary
+
+                factory_load, factory_store = self.transformer._callable_origin_names()
+                test = Call(
+                    self.transformer._get_import(
+                        "typeguard._functions", "_is_callable_annotation"
+                    ),
+                    [NamedExpr(factory_store, node.value)],
+                    [],
+                )
+                quoted = Subscript(factory_load, quoted.slice, Load())
+                if isinstance(ordinary, Subscript):
+                    ordinary = Subscript(factory_load, ordinary.slice, Load())
+                else:
+                    ordinary = factory_load
+
+                return copy_location(IfExp(test, quoted, ordinary), node)
+
+            return ordinary
+
+        return self._visit_subscript(node)
+
+    def _visit_subscript(self, node: Subscript) -> expr | None:
         # The subscript of typing(_extensions).Literal can be any arbitrary string, so
         # don't try to evaluate it as code
         if node.slice:
@@ -467,7 +513,7 @@ class AnnotationTransformer(NodeTransformer):
         return node
 
     def visit_Constant(self, node: Constant) -> Any:
-        if isinstance(node.value, str):
+        if isinstance(node.value, str) and not self._preserve_forward_refs:
             expression = ast.parse(node.value, mode="eval")
             new_node = self.visit(expression)
             if new_node:
@@ -487,6 +533,13 @@ class TypeguardTransformer(NodeTransformer):
         self.names_used_in_annotations: set[str] = set()
         self.target_node: FunctionDef | AsyncFunctionDef | None = None
         self.target_lineno = target_lineno
+        self._callable_origin: tuple[Name, Name] | None = None
+
+    def _callable_origin_names(self) -> tuple[Name, Name]:
+        if self._callable_origin is None:
+            self._callable_origin = (Name("", Load()), Name("", Store()))
+
+        return self._callable_origin
 
     def generic_visit(self, node: AST) -> AST:
         has_non_empty_body_initially = bool(getattr(node, "body", None))
@@ -594,6 +647,26 @@ class TypeguardTransformer(NodeTransformer):
         self._module_memo = self._memo = TransformMemo(node, None, ())
         self.generic_visit(node)
         self._module_memo.insert_imports(node)
+
+        if self._callable_origin is not None:
+            # Allocate the temporary after all annotations have been rewritten so
+            # it cannot shadow names in the source or in a decoded annotation.
+            used_names: set[str] = set()
+            for child in walk(node):
+                for _, value in ast.iter_fields(child):
+                    if isinstance(value, str):
+                        used_names.add(value)
+                    elif isinstance(value, list):
+                        used_names.update(
+                            item for item in value if isinstance(item, str)
+                        )
+
+            name = "_typeguard_callable_origin"
+            while name in used_names:
+                name += "_"
+
+            for reference in self._callable_origin:
+                reference.id = name
 
         fix_missing_locations(node)
         return node
@@ -732,7 +805,9 @@ class TypeguardTransformer(NodeTransformer):
                         arg_annotations[arg.arg] = annotation
 
                 if node.args.vararg:
-                    annotation_ = self._convert_annotation(node.args.vararg.annotation)
+                    annotation_ = self._convert_annotation(
+                        deepcopy(node.args.vararg.annotation)
+                    )
                     if annotation_:
                         container = Name("tuple", ctx=Load())
                         subscript_slice = Tuple(
@@ -747,7 +822,9 @@ class TypeguardTransformer(NodeTransformer):
                         )
 
                 if node.args.kwarg:
-                    annotation_ = self._convert_annotation(node.args.kwarg.annotation)
+                    annotation_ = self._convert_annotation(
+                        deepcopy(node.args.kwarg.annotation)
+                    )
                     if annotation_:
                         container = Name("dict", ctx=Load())
                         subscript_slice = Tuple(
