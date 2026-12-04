@@ -6,6 +6,12 @@ This library adheres to
 
 **UNRELEASED**
 
+- Fixed ``@typechecked`` on a pytest test function discarding pytest's assertion
+  rewriting, which reduced a failing ``assert`` to a bare ``AssertionError`` with no
+  values shown. Module level test functions are now wrapped instead of recompiled, so
+  that assertion introspection survives
+  (`#477 <https://github.com/agronholm/typeguard/issues/477>`_)
+
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
   ``OrderedDict`` annotations; the key and value types were previously ignored, and a
   plain ``dict`` was accepted for any of them
