@@ -1194,6 +1194,29 @@ def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
     return tuple(freeze(arg) for arg in args)
 
 
+def _expand_parametrized_aliases(
+    annotation: Any, seen_aliases: set[tuple[int, tuple[Any, ...]]]
+) -> Any | None:
+    """Substitute parametrized aliases until the annotation is not one of them.
+
+    Bare aliases are left in place. ``check_type_alias`` recurses into
+    ``__value__``, and a lookup then sees that alias with only the
+    ``Annotated`` metadata wrapped directly around it. Returns ``None`` when
+    the same parametrized alias is entered again.
+    """
+
+    while True:
+        origin_type = get_origin(annotation)
+        if type(origin_type) not in type_alias_types or not get_args(annotation):
+            return annotation
+        args = get_args(annotation)
+        key = (id(origin_type), _hashable_alias_args(args))
+        if key in seen_aliases:
+            return None
+        seen_aliases.add(key)
+        annotation = substitute_type_alias_args(origin_type, args)
+
+
 def substitute_type_alias_args(alias: Any, args: tuple[Any, ...]) -> Any:
     value = alias.__value__
     if isinstance(value, TypeVar):
@@ -1259,34 +1282,15 @@ def check_type_internal(
 
             return
 
-    # A nested alias such as `type Outer[T] = Boxed[T]` is still an alias after
-    # one substitution. `Annotated` can wrap the alias (`Annotated[Boxed[int], ...]`)
-    # or be the alias value, so unwrap it on each pass and keep walking. A cycle
-    # stops instead of recursing.
+    # `Boxed[int]` and `Fn[[int]]` are not bare aliases, so `check_type_alias`
+    # never sees them. Substitute those before the lookup. Do this again after
+    # unwrapping `Annotated`, because `Annotated[Boxed[int], ...]` would
+    # otherwise stop on `Annotated` and skip the alias. A `ParamSpec` argument
+    # is a list; the cycle key cannot store that list directly.
     seen_aliases: set[tuple[int, tuple[Any, ...]]] = set()
-    collected_extras: list[Any] = []
-    while True:
-        if type(annotation) in type_alias_types:
-            key = (id(annotation), ())
-            if key in seen_aliases:
-                return
-            seen_aliases.add(key)
-            annotation = annotation.__value__
-            continue
-        origin_type = get_origin(annotation)
-        if origin_type is Annotated:
-            annotation, *extras_ = get_args(annotation)
-            collected_extras.extend(extras_)
-            continue
-        if type(origin_type) in type_alias_types:
-            args = get_args(annotation)
-            key = (id(origin_type), _hashable_alias_args(args))
-            if key in seen_aliases:
-                return
-            seen_aliases.add(key)
-            annotation = substitute_type_alias_args(origin_type, args)
-            continue
-        break
+    annotation = _expand_parametrized_aliases(annotation, seen_aliases)
+    if annotation is None:
+        return
 
     if annotation is Any or annotation is SubclassableAny or isinstance(value, Mock):
         return
@@ -1295,8 +1299,23 @@ def check_type_internal(
     if not isclass(value) and SubclassableAny in type(value).__bases__:
         return
 
-    extras = tuple(collected_extras)
+    extras: tuple[Any, ...]
     origin_type = get_origin(annotation)
+    if origin_type is Annotated:
+        annotation, *extras_ = get_args(annotation)
+        extras = tuple(extras_)
+        annotation = _expand_parametrized_aliases(annotation, seen_aliases)
+        if annotation is None:
+            return
+        if (
+            annotation is Any
+            or annotation is SubclassableAny
+            or isinstance(value, Mock)
+        ):
+            return
+        origin_type = get_origin(annotation)
+    else:
+        extras = ()
 
     if origin_type is not None:
         args = get_args(annotation)
