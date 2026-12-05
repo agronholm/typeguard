@@ -3,6 +3,7 @@ from __future__ import annotations
 import builtins
 import collections.abc
 import inspect
+import re
 import sys
 import types
 import typing
@@ -21,10 +22,18 @@ from typing import (
     Any,
     BinaryIO,
     Callable,
+    ChainMap,
+    Counter,
+    DefaultDict,
     Dict,
     ForwardRef,
+    ItemsView,
+    KeysView,
     List,
+    Match,
     NewType,
+    OrderedDict,
+    Pattern,
     Set,
     TextIO,
     Tuple,
@@ -32,6 +41,7 @@ from typing import (
     TypeGuard,
     TypeVar,
     Union,
+    ValuesView,
 )
 from unittest.mock import Mock
 
@@ -182,7 +192,7 @@ def check_callable(
                 param.name
                 for param in signature.parameters.values()
                 if param.kind == Parameter.KEYWORD_ONLY
-                and param.default == Parameter.empty
+                and param.default is Parameter.empty
             ]
             if unfulfilled_kwonlyargs:
                 raise TypeCheckError(
@@ -217,15 +227,72 @@ def check_callable(
                 )
 
 
+def check_counter(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.Counter):
+        raise TypeCheckError("is not a Counter")
+
+    # Counter takes a single argument for the key; the values are always ints
+    if args and args != (Any,):
+        samples = memo.config.collection_check_strategy.iterate_samples(value)
+        for key in samples:
+            try:
+                check_type_internal(key, args[0], memo)
+            except TypeCheckError as exc:
+                exc.append_path_element(f"key {key!r}")
+                raise
+
+
+def check_pattern_or_match(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if origin_type in (Pattern, re.Pattern):
+        if not isinstance(value, re.Pattern):
+            raise TypeCheckError("is not a compiled pattern")
+
+        pattern = value.pattern
+    else:
+        if not isinstance(value, re.Match):
+            raise TypeCheckError("is not a match object")
+
+        pattern = value.re.pattern
+
+    if args and args != (Any,):
+        # The argument is the string flavour the pattern was compiled from
+        if args[0] is str and not isinstance(pattern, str):
+            raise TypeCheckError("is not a string pattern")
+        if args[0] is bytes and not isinstance(pattern, bytes):
+            raise TypeCheckError("is not a bytes pattern")
+
+
+_concrete_mapping_types: dict[Any, type] = {
+    ChainMap: collections.ChainMap,
+    collections.ChainMap: collections.ChainMap,
+    DefaultDict: collections.defaultdict,
+    collections.defaultdict: collections.defaultdict,
+    OrderedDict: collections.OrderedDict,
+    collections.OrderedDict: collections.OrderedDict,
+}
+
+
 def check_mapping(
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
 ) -> None:
-    if origin_type is Dict or origin_type is dict:
-        if not isinstance(value, dict):
-            raise TypeCheckError("is not a dict")
+    if (origin_type is Dict or origin_type is dict) and not isinstance(value, dict):
+        raise TypeCheckError("is not a dict")
+    concrete_type = _concrete_mapping_types.get(origin_type)
+    if concrete_type and not isinstance(value, concrete_type):
+        raise TypeCheckError(f"is not an instance of {qualified_name(concrete_type)}")
     if origin_type is MutableMapping or origin_type is collections.abc.MutableMapping:
         if not isinstance(value, collections.abc.MutableMapping):
             raise TypeCheckError("is not a mutable mapping")
@@ -338,6 +405,55 @@ def check_list(
                 raise
 
 
+def check_keys_or_values_view(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if origin_type in (KeysView, collections.abc.KeysView):
+        if not isinstance(value, collections.abc.KeysView):
+            raise TypeCheckError("is not a keys view")
+    elif not isinstance(value, collections.abc.ValuesView):
+        raise TypeCheckError("is not a values view")
+
+    if args and args != (Any,):
+        samples = memo.config.collection_check_strategy.iterate_samples(value)
+        for v in samples:
+            try:
+                check_type_internal(v, args[0], memo)
+            except TypeCheckError as exc:
+                exc.append_path_element(f"[{v!r}]")
+                raise
+
+
+def check_items_view(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.abc.ItemsView):
+        raise TypeCheckError("is not an items view")
+
+    if args:
+        key_type, value_type = args
+        if key_type is not Any or value_type is not Any:
+            samples = memo.config.collection_check_strategy.iterate_samples(value)
+            for k, v in samples:
+                try:
+                    check_type_internal(k, key_type, memo)
+                except TypeCheckError as exc:
+                    exc.append_path_element(f"key {k!r}")
+                    raise
+
+                try:
+                    check_type_internal(v, value_type, memo)
+                except TypeCheckError as exc:
+                    exc.append_path_element(f"value of key {k!r}")
+                    raise
+
+
 def check_sequence(
     value: Any,
     origin_type: Any,
@@ -363,7 +479,10 @@ def check_set(
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
 ) -> None:
-    if origin_type is frozenset:
+    if origin_type is set:
+        if not isinstance(value, set):
+            raise TypeCheckError("is not a set")
+    elif origin_type is frozenset:
         if not isinstance(value, frozenset):
             raise TypeCheckError("is not a frozenset")
     elif not isinstance(value, AbstractSet):
@@ -386,7 +505,7 @@ def check_tuple(
     memo: TypeCheckMemo,
 ) -> None:
     # Specialized check for NamedTuples
-    if field_types := getattr(origin_type, "__annotations__", None):
+    if (field_types := getattr(origin_type, "__annotations__", None)) is not None:
         if not isinstance(value, origin_type):
             raise TypeCheckError(
                 f"is not a named tuple of type {qualified_name(origin_type)}"
@@ -516,7 +635,7 @@ def check_class(
         check_protocol(value, expected_class, (), memo)
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
-    elif get_origin(expected_class) is Union:
+    elif get_origin(expected_class) in (Union, UnionType):
         errors: dict[str, TypeCheckError] = {}
         try:
             for arg in get_args(expected_class):
@@ -528,13 +647,12 @@ def check_class(
                     return
                 except TypeCheckError as exc:
                     errors[get_type_name(arg)] = exc
-            else:
-                formatted_errors = indent(
-                    "\n".join(f"{key}: {error}" for key, error in errors.items()), "  "
-                )
-                raise TypeCheckError(
-                    f"did not match any element in the union:\n{formatted_errors}"
-                )
+            formatted_errors = indent(
+                "\n".join(f"{key}: {error}" for key, error in errors.items()), "  "
+            )
+            raise TypeCheckError(
+                f"did not match any element in the union:\n{formatted_errors}"
+            )
         finally:
             del errors  # avoid creating ref cycle
     else:
@@ -548,6 +666,15 @@ def check_class(
             raise TypeCheckError(
                 f"is not a subclass of {qualified_name(expected_class)}"
             )
+
+
+def check_type_alias(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    check_type_internal(value, origin_type.__value__, memo)
 
 
 def check_newtype(
@@ -831,29 +958,31 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
         for param in subject_sig.parameters.values()
         if param.kind is Parameter.KEYWORD_ONLY
     }
-    if not subject_has_varkwargs:
-        # Check that the signature has at least the required keyword-only arguments, and
-        # no extra mandatory keyword-only arguments
-        if missing_kwonlyargs := [
+    # Check that the signature has at least the required keyword-only arguments, and
+    # no extra mandatory keyword-only arguments
+    if not subject_has_varkwargs and (
+        missing_kwonlyargs := [
             param.name
             for param in protocol_kwonlyargs.values()
             if param.name not in subject_kwonlyargs
-        ]:
-            raise TypeCheckError(
-                "is missing keyword-only arguments: " + ", ".join(missing_kwonlyargs)
-            )
+        ]
+    ):
+        raise TypeCheckError(
+            "is missing keyword-only arguments: " + ", ".join(missing_kwonlyargs)
+        )
 
-    if not protocol_has_varkwargs:
-        if extra_kwonlyargs := [
+    if not protocol_has_varkwargs and (
+        extra_kwonlyargs := [
             param.name
             for param in subject_kwonlyargs.values()
             if param.default is Parameter.empty
             and param.name not in protocol_kwonlyargs
-        ]:
-            raise TypeCheckError(
-                "has mandatory keyword-only arguments not present in the protocol: "
-                + ", ".join(extra_kwonlyargs)
-            )
+        ]
+    ):
+        raise TypeCheckError(
+            "has mandatory keyword-only arguments not present in the protocol: "
+            + ", ".join(extra_kwonlyargs)
+        )
 
 
 def check_protocol(
@@ -1189,7 +1318,7 @@ def check_type_internal(
     if isclass(origin_type):
         if not isinstance(value, origin_type):
             raise TypeCheckError(f"is not an instance of {qualified_name(origin_type)}")
-    elif type(origin_type) is str:  # noqa: E721
+    elif type(origin_type) is str:
         warnings.warn(
             f"Skipping type check against {origin_type!r}; this looks like a "
             f"string-form forward reference imported from another module",
@@ -1213,14 +1342,30 @@ origin_type_checkers: dict[
     float: check_number,
     frozenset: check_set,
     IO: check_io,
+    collections.abc.ItemsView: check_items_view,
+    ItemsView: check_items_view,
+    collections.abc.KeysView: check_keys_or_values_view,
+    KeysView: check_keys_or_values_view,
     list: check_list,
     List: check_list,
     typing.Literal: check_literal,
     Mapping: check_mapping,
     MutableMapping: check_mapping,
+    re.Match: check_pattern_or_match,
+    Match: check_pattern_or_match,
     None: check_none,
+    re.Pattern: check_pattern_or_match,
+    Pattern: check_pattern_or_match,
+    collections.Counter: check_counter,
+    Counter: check_counter,
     collections.abc.Mapping: check_mapping,
     collections.abc.MutableMapping: check_mapping,
+    collections.ChainMap: check_mapping,
+    ChainMap: check_mapping,
+    collections.defaultdict: check_mapping,
+    DefaultDict: check_mapping,
+    collections.OrderedDict: check_mapping,
+    OrderedDict: check_mapping,
     Sequence: check_sequence,
     collections.abc.Sequence: check_sequence,
     collections.abc.Set: check_set,
@@ -1232,6 +1377,8 @@ origin_type_checkers: dict[
     type: check_class,
     Type: check_class,
     TypeGuard: check_typeguard,
+    collections.abc.ValuesView: check_keys_or_values_view,
+    ValuesView: check_keys_or_values_view,
     Union: check_union,
     UnionType: check_uniontype,
     # On some versions of Python, these may simply be re-exports from "typing",
@@ -1241,12 +1388,16 @@ origin_type_checkers: dict[
     typing_extensions.LiteralString: check_literal_string,
     typing_extensions.Self: check_self,
     typing_extensions.TypeGuard: check_typeguard,
+    typing_extensions.TypeIs: check_typeguard,
 }
 
 if sys.version_info >= (3, 11):
     origin_type_checkers.update(
         {typing.LiteralString: check_literal_string, typing.Self: check_self}
     )
+
+if sys.version_info >= (3, 13):
+    origin_type_checkers[typing.TypeIs] = check_typeguard
 
 if sys.version_info >= (3, 12):
     type_alias_types = (typing_extensions.TypeAliasType, typing.TypeAliasType)
@@ -1274,6 +1425,8 @@ def builtin_checker_lookup(
         return check_paramspec
     elif isinstance(origin_type, TypeVar):
         return check_typevar
+    elif type(origin_type) in type_alias_types and not args:
+        return check_type_alias
     elif origin_type.__class__ is NewType:
         return check_newtype
     elif isinstance(origin_type, _sentinel_types):
@@ -1299,7 +1452,7 @@ def load_plugins() -> None:
     for ep in entry_points(group="typeguard.checker_lookup"):
         try:
             plugin = ep.load()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             warnings.warn(
                 f"Failed to load plugin {ep.name!r}: {qualified_name(exc)}: {exc}",
                 stacklevel=2,
