@@ -61,6 +61,15 @@ This library adheres to
   values, caused by comparing the default to ``Parameter.empty`` with ``==`` instead
   of ``is`` (`#608 <https://github.com/agronholm/typeguard/pull/608>`_; PR by @feiiiiii5)
 
+- Fixed parametrized PEP 695 type aliases (like ``Boxed[int]`` for
+  ``type Boxed[T] = list[T]``) being skipped entirely during type checking
+  (`#579 <https://github.com/agronholm/typeguard/issues/579>`_; PR by @Cherith1222)
+
+- Fixed parametrized ``ParamSpec`` aliases (like ``Fn[[int]]`` for
+  ``type Fn[**P] = Callable[P, int]``) raising ``TypeError`` during that check,
+  and ``Annotated`` wrappers around those aliases skipping the check
+  (`#579 <https://github.com/agronholm/typeguard/issues/579>`_; PR by @Cherith1222)
+
 **4.6.1** (2026-11-19)
 
 - Fixed documentation builds failing on references to removed typing APIs and older
