@@ -12,6 +12,10 @@ This library adheres to
 - Fixed parametrized PEP 695 type aliases (like ``Boxed[int]`` for
   ``type Boxed[T] = list[T]``) being skipped entirely during type checking
   (`#579 <https://github.com/agronholm/typeguard/issues/579>`_; PR by @Cherith1222)
+- Fixed parametrized ``ParamSpec`` aliases (like ``Fn[[int]]`` for
+  ``type Fn[**P] = Callable[P, int]``) raising ``TypeError`` during that check,
+  and ``Annotated`` wrappers around those aliases skipping the check
+  (`#579 <https://github.com/agronholm/typeguard/issues/579>`_; PR by @Cherith1222)
 
 **4.6.0** (2026-07-26)
 

@@ -1043,6 +1043,28 @@ def _substitute_unpacked_alias(
     return substituted
 
 
+def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
+    """Return alias arguments that can be stored in a set.
+
+    ``Fn[[int]]`` for ``type Fn[**P] = Callable[P, int]`` puts the ``ParamSpec``
+    arguments in a list. That list cannot be a set member, so the cycle key
+    raised ``TypeError: unhashable type: list``.
+    """
+
+    def freeze(item: Any) -> Any:
+        if isinstance(item, list):
+            return tuple(freeze(part) for part in item)
+        if isinstance(item, tuple):
+            return tuple(freeze(part) for part in item)
+        try:
+            hash(item)
+        except TypeError:
+            return id(item)
+        return item
+
+    return tuple(freeze(arg) for arg in args)
+
+
 def substitute_type_alias_args(alias: Any, args: tuple[Any, ...]) -> Any:
     value = alias.__value__
     if isinstance(value, TypeVar):
@@ -1109,9 +1131,11 @@ def check_type_internal(
             return
 
     # A nested alias such as `type Outer[T] = Boxed[T]` is still an alias after
-    # one substitution. Walk until the value is a concrete annotation. A cycle
+    # one substitution. `Annotated` can wrap the alias (`Annotated[Boxed[int], ...]`)
+    # or be the alias value, so unwrap it on each pass and keep walking. A cycle
     # stops instead of recursing.
     seen_aliases: set[tuple[int, tuple[Any, ...]]] = set()
+    collected_extras: list[Any] = []
     while True:
         if type(annotation) in type_alias_types:
             key = (id(annotation), ())
@@ -1120,14 +1144,18 @@ def check_type_internal(
             seen_aliases.add(key)
             annotation = annotation.__value__
             continue
-        alias = get_origin(annotation)
-        if type(alias) in type_alias_types:
+        origin_type = get_origin(annotation)
+        if origin_type is Annotated:
+            annotation, *extras_ = get_args(annotation)
+            collected_extras.extend(extras_)
+            continue
+        if type(origin_type) in type_alias_types:
             args = get_args(annotation)
-            key = (id(alias), args)
+            key = (id(origin_type), _hashable_alias_args(args))
             if key in seen_aliases:
                 return
             seen_aliases.add(key)
-            annotation = substitute_type_alias_args(alias, args)
+            annotation = substitute_type_alias_args(origin_type, args)
             continue
         break
 
@@ -1138,14 +1166,8 @@ def check_type_internal(
     if not isclass(value) and SubclassableAny in type(value).__bases__:
         return
 
-    extras: tuple[Any, ...]
+    extras = tuple(collected_extras)
     origin_type = get_origin(annotation)
-    if origin_type is Annotated:
-        annotation, *extras_ = get_args(annotation)
-        extras = tuple(extras_)
-        origin_type = get_origin(annotation)
-    else:
-        extras = ()
 
     if origin_type is not None:
         args = get_args(annotation)

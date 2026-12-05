@@ -1172,6 +1172,44 @@ class TestTypeAliasType:
             r"item 0 of list is not an instance of int"
         )
 
+    def test_paramspec_alias_accepts_matching_callable(self):
+        P = ParamSpec("P")
+        Fn = TypeAliasType("Fn", Callable[P, int], type_params=(P,))
+
+        def good_fn(x: int) -> int:
+            return x
+
+        check_type(good_fn, Fn[[int]])
+
+    def test_paramspec_alias_checks_callable_arity(self):
+        P = ParamSpec("P")
+        Fn = TypeAliasType("Fn", Callable[P, int], type_params=(P,))
+
+        def extra(x: int, y: int) -> int:
+            return x
+
+        pytest.raises(TypeCheckError, check_type, extra, Fn[[int]]).match(
+            "too many mandatory positional arguments"
+        )
+
+    def test_annotated_parametrized_alias_rejects_bad_item(self):
+        check_type([1], Annotated[self.Boxed[int], "m"])
+        pytest.raises(
+            TypeCheckError, check_type, ["x"], Annotated[self.Boxed[int], "m"]
+        ).match(r"item 0 of list is not an instance of int")
+
+    def test_annotated_identity_and_nested_alias(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        Outer = TypeAliasType("Outer", self.Boxed[self.V], type_params=(self.V,))
+        check_type(1, Annotated[Identity[int], "m"])
+        pytest.raises(
+            TypeCheckError, check_type, "bad", Annotated[Identity[int], "m"]
+        ).match(r"is not an instance of int")
+        check_type([1], Annotated[Outer[int], "m"])
+        pytest.raises(
+            TypeCheckError, check_type, ["bad"], Annotated[Outer[int], "m"]
+        ).match(r"item 0 of list is not an instance of int")
+
 
 class TestType:
     @pytest.mark.parametrize("annotation", [pytest.param(Type), pytest.param(type)])
