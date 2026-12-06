@@ -1,6 +1,7 @@
 import asyncio
 import subprocess
 import sys
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
 from textwrap import dedent
@@ -208,6 +209,42 @@ class TestGenerator:
 
         foo()
 
+    def test_generator_quoted_annotation(self):
+        @typechecked
+        def genfunc() -> "Generator[int, None, None]":
+            yield 2
+
+        @typechecked
+        def iterable_func() -> "Iterable[int]":
+            yield 3
+
+        @typechecked
+        def iterator_func() -> "Iterator[int]":
+            yield 4
+
+        assert list(genfunc()) == [2]
+        assert list(iterable_func()) == [3]
+        assert list(iterator_func()) == [4]
+
+    def test_bad_yield_quoted_annotation(self):
+        @typechecked
+        def genfunc() -> "Generator[int, str, None]":
+            yield "foo"
+
+        @typechecked
+        def iterable_func() -> "Iterable[int]":
+            yield "foo"
+
+        @typechecked
+        def iterator_func() -> "Iterator[int]":
+            yield "foo"
+
+        for func in (genfunc, iterable_func, iterator_func):
+            with pytest.raises(TypeCheckError) as exc:
+                next(func())
+
+            exc.match(r"the yielded value \(str\) is not an instance of int")
+
 
 class TestAsyncGenerator:
     def test_async_generator_bare(self):
@@ -362,6 +399,40 @@ class TestAsyncGenerator:
         aiterator = asyncgen.__aiter__()
         exc = pytest.raises(StopIteration, aiterator.__anext__().send, None)
         assert exc.value.value == 1
+
+    def test_async_bad_yield_quoted_annotation(self):
+        @typechecked
+        async def genfunc() -> "AsyncGenerator[int, None]":
+            yield "foo"
+
+        @typechecked
+        async def iterable_func() -> "AsyncIterable[int]":
+            yield "foo"
+
+        @typechecked
+        async def iterator_func() -> "AsyncIterator[int]":
+            yield "foo"
+
+        for func in (genfunc, iterable_func, iterator_func):
+            with pytest.raises(TypeCheckError) as exc:
+                next(func().__anext__().__await__())
+
+            exc.match(r"the yielded value \(str\) is not an instance of int")
+
+
+def test_unresolvable_quoted_return_annotation_location():
+    # An error evaluating a quoted return annotation of an ordinary function must
+    # point at the annotation's own line, not at line 1
+    expected_lineno = sys._getframe().f_lineno + 3
+
+    @typechecked
+    def func() -> "Undefined":  # noqa: F821
+        return 1
+
+    with pytest.raises(NameError) as exc:
+        func()
+
+    assert traceback.extract_tb(exc.value.__traceback__)[-1].lineno == expected_lineno
 
 
 class TestSelf:
