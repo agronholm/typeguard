@@ -6,6 +6,7 @@ extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.intersphinx",
     "sphinx_autodoc_typehints",
+    "rst.linker",
 ]
 
 templates_path = ["_templates"]
@@ -38,4 +39,24 @@ intersphinx_mapping = {
     # Keep references to removed APIs and pre-3.14 typing object kinds resolvable.
     "legacy-python": ("https://docs.python.org/3.13/", None),
     "python": ("https://docs.python.org/3/", None),
+}
+
+# Link issue references, PEPs and release dates in the changelog
+link_files = {
+    "../NEWS.rst": {
+        "replace": [
+            {
+                "pattern": r"(Issue #|\B#)(?P<issue>\d+)",
+                "url": "https://github.com/agronholm/typeguard/issues/{issue}",
+            },
+            {
+                "pattern": r"(?m:^((?P<scm_version>v?\d+(\.\d+){1,2}))\n[-=]+\n)",
+                "with_scm": "{text}\n{rev[timestamp]:%Y-%m-%d}\n",
+            },
+            {
+                "pattern": r"PEP[- ](?P<pep_number>\d+)",
+                "url": "https://peps.python.org/pep-{pep_number:0>4}/",
+            },
+        ],
+    }
 }

@@ -53,6 +53,21 @@ Typeguard uses pre-commit_ to perform several code style/quality checks. It is
 recommended to activate pre-commit_ on your local clone of the repository (using
 ``pre-commit install``) to ensure that your changes will pass the same checks on GitHub.
 
+Adding a changelog entry
+------------------------
+
+User-facing changes, like bug fixes and new features, need an entry in the changelog.
+Rather than editing ``NEWS.rst`` directly, add a news fragment to the ``newsfragments``
+directory, named ``<number>.<type>.rst``, where ``<number>`` is the number of the issue
+your change fixes (or of your pull request, if there is no issue) and ``<type>`` is one
+of ``feature``, ``bugfix``, ``doc``, ``removal`` or ``misc``. For example, a fix for
+issue #999 would go in ``newsfragments/999.bugfix.rst``::
+
+    Fixed big bad boo-boo in the pytest plugin.
+
+The fragments are compiled into the changelog by towncrier_ when a release is made. See
+``newsfragments/README.rst`` for the details.
+
 Making a pull request on Github
 -------------------------------
 
@@ -78,6 +93,7 @@ If you have trouble, consult the `pull request making guide`_ on opensource.com.
 
 .. _Docker: https://docs.docker.com/desktop/#download-and-install
 .. _docker compose: https://docs.docker.com/compose/
+.. _towncrier: https://towncrier.readthedocs.io/
 .. _tox: https://tox.readthedocs.io/en/latest/install.html
 .. _pre-commit: https://pre-commit.com/#installation
 .. _pytest: https://pypi.org/project/pytest/

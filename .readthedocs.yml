@@ -5,6 +5,9 @@ build:
   tools:
     python: "3.11"
   jobs:
+    # rst.linker dates releases from their tags, so the clone can't be shallow
+    post_checkout:
+      - git fetch --unshallow || true
     install:
       - python -m pip install --no-cache-dir "pip >= 25.1"
       - python -m pip install --upgrade --upgrade-strategy only-if-needed --no-cache-dir --group doc .
