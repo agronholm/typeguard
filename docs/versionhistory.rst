@@ -6,6 +6,9 @@ This library adheres to
 
 **4.7.0** (2026-12-06)
 
+- Fixed ``type[None]`` crashing with ``TypeError`` instead of checking the value against
+  ``NoneType``
+
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
   ``OrderedDict`` annotations; the key and value types were previously ignored, and a
   plain ``dict`` was accepted for any of them

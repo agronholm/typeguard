@@ -627,6 +627,9 @@ def check_class(
     if type(expected_class) in type_alias_types:
         expected_class = expected_class.__value__
 
+    if expected_class is None:
+        expected_class = type(None)
+
     if expected_class is Any:
         return
     elif expected_class is typing_extensions.Self:
