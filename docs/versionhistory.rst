@@ -28,6 +28,12 @@ This library adheres to
 - Added support for checking ``TypeIs`` return values as booleans
   (`#616 <https://github.com/agronholm/typeguard/pull/616>`_; PR by @Skytuhua)
 
+- Fixed ``check_argument_types()`` not checking any argument in a module that uses
+  ``from __future__ import annotations`` (PEP 563): the string annotations from
+  ``inspect.signature()`` were passed to the checker unresolved, which warned and skipped
+  the check
+  (`#605 <https://github.com/agronholm/typeguard/pull/605>`_; PR by @feiiiiii5)
+
 - Fixed PEP 604 unions inside ``type[...]`` bypassing the union checker, causing
   unions containing ``Any`` to reject valid classes and losing per-member errors
   for other unions
