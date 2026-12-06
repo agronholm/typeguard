@@ -6,6 +6,9 @@ This library adheres to
 
 **4.7.0** (2026-12-06)
 
+- Added type checking of the contents of ``Collection`` and ``Reversible``
+  annotations; the item type was previously ignored
+
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
   ``OrderedDict`` annotations; the key and value types were previously ignored, and a
   plain ``dict`` was accepted for any of them

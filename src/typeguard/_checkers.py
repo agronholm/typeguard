@@ -23,6 +23,7 @@ from typing import (
     BinaryIO,
     Callable,
     ChainMap,
+    Collection,
     Counter,
     DefaultDict,
     Dict,
@@ -34,6 +35,7 @@ from typing import (
     NewType,
     OrderedDict,
     Pattern,
+    Reversible,
     Set,
     TextIO,
     Tuple,
@@ -462,6 +464,30 @@ def check_sequence(
 ) -> None:
     if not isinstance(value, collections.abc.Sequence):
         raise TypeCheckError("is not a sequence")
+
+    if args and args != (Any,):
+        samples = memo.config.collection_check_strategy.iterate_samples(value)
+        for i, v in enumerate(samples):
+            try:
+                check_type_internal(v, args[0], memo)
+            except TypeCheckError as exc:
+                exc.append_path_element(f"item {i}")
+                raise
+
+
+def check_collection(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    expected_type = (
+        collections.abc.Reversible
+        if origin_type is Reversible or origin_type is collections.abc.Reversible
+        else collections.abc.Collection
+    )
+    if not isinstance(value, expected_type):
+        raise TypeCheckError(f"is not an instance of {qualified_name(expected_type)}")
 
     if args and args != (Any,):
         samples = memo.config.collection_check_strategy.iterate_samples(value)
@@ -1203,6 +1229,10 @@ origin_type_checkers: dict[
     OrderedDict: check_mapping,
     Sequence: check_sequence,
     collections.abc.Sequence: check_sequence,
+    Collection: check_collection,
+    collections.abc.Collection: check_collection,
+    Reversible: check_collection,
+    collections.abc.Reversible: check_collection,
     collections.abc.Set: check_set,
     set: check_set,
     Set: check_set,
