@@ -28,6 +28,9 @@ This library adheres to
 - Added support for checking ``TypeIs`` return values as booleans
   (`#616 <https://github.com/agronholm/typeguard/pull/616>`_; PR by @Skytuhua)
 
+- Fixed two gaps in protocol checking: unannotated ``property`` members of a protocol body were reported as required attributes of every subject, and exceptions raised while reading an attribute or method (e.g. by ``__getattr__`` or a property getter) escaped ``check_type()`` instead of becoming a ``TypeCheckError``
+  (`#598 <https://github.com/agronholm/typeguard/pull/598>`_; PR by @feiiiiii5)
+
 - Fixed PEP 604 unions inside ``type[...]`` bypassing the union checker, causing
   unions containing ``Any`` to reject valid classes and losing per-member errors
   for other unions
