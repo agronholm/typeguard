@@ -624,8 +624,15 @@ def check_class(
     else:
         expected_class = args[0]
 
-    if type(expected_class) in type_alias_types:
-        expected_class = expected_class.__value__
+    # An alias and Annotated can wrap each other in either order
+    while (
+        type(expected_class) in type_alias_types
+        or get_origin(expected_class) is Annotated
+    ):
+        if type(expected_class) in type_alias_types:
+            expected_class = expected_class.__value__
+        else:
+            expected_class = get_args(expected_class)[0]
 
     if expected_class is Any:
         return
