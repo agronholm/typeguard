@@ -28,6 +28,9 @@ This library adheres to
 - Added support for checking ``TypeIs`` return values as booleans
   (`#616 <https://github.com/agronholm/typeguard/pull/616>`_; PR by @Skytuhua)
 
+- Fixed ``TYPE_CHECKING`` guards written as ``typing.TYPE_CHECKING`` or ``typing_extensions.TYPE_CHECKING`` not being recognized, causing imports guarded by them to be instrumented and checked at runtime
+  (`#645 <https://github.com/agronholm/typeguard/pull/645>`_; PR by @feiiiiii5)
+
 - Fixed PEP 604 unions inside ``type[...]`` bypassing the union checker, causing
   unions containing ``Any`` to reject valid classes and losing per-member errors
   for other unions
