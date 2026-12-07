@@ -52,7 +52,7 @@ from typing import (
 )
 
 import pytest
-from typing_extensions import LiteralString
+from typing_extensions import LiteralString, TypeAliasType, TypeVarTuple, Unpack
 
 from typeguard import (
     CollectionCheckStrategy,
@@ -1400,6 +1400,92 @@ class TestNewType:
         pytest.raises(TypeCheckError, check_type, ["a"], mylist).match(
             r"item 0 of list is not an instance of int"
         )
+
+
+class TestTypeAliasType:
+    K = TypeVar("K")
+    V = TypeVar("V")
+    Boxed = TypeAliasType("Boxed", List[V], type_params=(V,))
+    Swapped = TypeAliasType("Swapped", Dict[V, K], type_params=(K, V))
+    Ts = TypeVarTuple("Ts")
+    Variadic = TypeAliasType("Variadic", Tuple[Unpack[Ts]], type_params=(Ts,))
+
+    def test_parametrized_valid(self):
+        check_type([1], self.Boxed[int])
+
+    def test_parametrized_bad_value(self):
+        pytest.raises(TypeCheckError, check_type, ["a"], self.Boxed[int]).match(
+            r"item 0 of list is not an instance of int"
+        )
+
+    def test_parametrized_nested_bad_value(self):
+        pytest.raises(
+            TypeCheckError, check_type, {"k": ["a"]}, Dict[str, self.Boxed[int]]
+        ).match(r"item 0 of value of key 'k' of dict is not an instance of int")
+
+    def test_parametrized_param_order(self):
+        check_type({"a": 1}, self.Swapped[int, str])
+        pytest.raises(
+            TypeCheckError, check_type, {1: "a"}, self.Swapped[int, str]
+        ).match(r"key 1 of dict is not an instance of str")
+
+    def test_parametrized_variadic(self):
+        check_type((1, "a"), self.Variadic[int, str])
+        pytest.raises(
+            TypeCheckError, check_type, (1, 2), self.Variadic[int, str]
+        ).match(r"item 1 of tuple is not an instance of str")
+
+    def test_identity_alias_rejects_wrong_type(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        check_type(1, Identity[int])
+        pytest.raises(TypeCheckError, check_type, "bad", Identity[int]).match(
+            r"is not an instance of int"
+        )
+
+    def test_nested_alias_rejects_wrong_item(self):
+        Outer = TypeAliasType("Outer", self.Boxed[self.V], type_params=(self.V,))
+        check_type([1], Outer[int])
+        pytest.raises(TypeCheckError, check_type, ["bad"], Outer[int]).match(
+            r"item 0 of list is not an instance of int"
+        )
+
+    def test_paramspec_alias_accepts_matching_callable(self):
+        P = ParamSpec("P")
+        Fn = TypeAliasType("Fn", Callable[P, int], type_params=(P,))
+
+        def good_fn(x: int) -> int:
+            return x
+
+        check_type(good_fn, Fn[[int]])
+
+    def test_paramspec_alias_checks_callable_arity(self):
+        P = ParamSpec("P")
+        Fn = TypeAliasType("Fn", Callable[P, int], type_params=(P,))
+
+        def extra(x: int, y: int) -> int:
+            return x
+
+        pytest.raises(TypeCheckError, check_type, extra, Fn[[int]]).match(
+            "too many mandatory positional arguments"
+        )
+
+    def test_annotated_parametrized_alias_rejects_bad_item(self):
+        check_type([1], Annotated[self.Boxed[int], "m"])
+        pytest.raises(
+            TypeCheckError, check_type, ["x"], Annotated[self.Boxed[int], "m"]
+        ).match(r"item 0 of list is not an instance of int")
+
+    def test_annotated_identity_and_nested_alias(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        Outer = TypeAliasType("Outer", self.Boxed[self.V], type_params=(self.V,))
+        check_type(1, Annotated[Identity[int], "m"])
+        pytest.raises(
+            TypeCheckError, check_type, "bad", Annotated[Identity[int], "m"]
+        ).match(r"is not an instance of int")
+        check_type([1], Annotated[Outer[int], "m"])
+        pytest.raises(
+            TypeCheckError, check_type, ["bad"], Annotated[Outer[int], "m"]
+        ).match(r"item 0 of list is not an instance of int")
 
 
 class TestType:
