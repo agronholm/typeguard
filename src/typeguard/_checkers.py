@@ -283,17 +283,23 @@ def check_typed_dict(
     # Detect NotRequired fields which are hidden by get_type_hints()
     type_hints: dict[str, type] = {}
     for key, annotation in origin_type.__annotations__.items():
-        if isinstance(annotation, ForwardRef):
-            annotation = evaluate_forwardref(annotation, memo)
-
         # Strip the NotRequired/Required/ReadOnly qualifiers (in any nesting
         # order, including when wrapped in Annotated) so the underlying type
         # is actually checked. ReadOnly (PEP 705) was previously left wrapped,
-        # which silently skipped type checking.
+        # which silently skipped type checking. Annotated metadata is collected
+        # while unwrapping and put back on the underlying type afterwards, so
+        # checker_lookup_functions plugins still see it. String annotations
+        # can show up at any level, so they're evaluated in the loop.
+        metadata: tuple[Any, ...] = ()
         while True:
+            if isinstance(annotation, ForwardRef):
+                annotation = evaluate_forwardref(annotation, memo)
+                continue
+
             origin = get_origin(annotation)
             if origin is Annotated:
-                annotation = get_args(annotation)[0]
+                annotation, *extras = get_args(annotation)
+                metadata = (*extras, *metadata)
             elif origin is NotRequired:
                 required_keys.discard(key)
                 annotation = get_args(annotation)[0]
@@ -304,6 +310,9 @@ def check_typed_dict(
                 annotation = get_args(annotation)[0]
             else:
                 break
+
+        if metadata and annotation is not Any and annotation is not SubclassableAny:
+            annotation = Annotated[(annotation, *metadata)]
 
         type_hints[key] = annotation
 
