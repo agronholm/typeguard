@@ -64,7 +64,7 @@ from typeguard import (
     check_type_internal,
     suppress_type_checks,
 )
-from typeguard._checkers import _sentinel_types, is_typeddict
+from typeguard._checkers import _sentinel_types, checker_lookup_functions, is_typeddict
 from typeguard._utils import qualified_name
 
 from . import (
@@ -774,6 +774,92 @@ class TestTypedDict:
         # Required-ness survives the unwrapping: a missing required key errors.
         with pytest.raises(TypeCheckError, match=r'is missing required key\(s\): "a"'):
             check_type({"b": 2}, DummyDict)
+
+    def test_annotated_qualifiers(self, typing_provider):
+        # Annotated wrapped around (or inside) Required/NotRequired/ReadOnly
+        # must still be stripped so the underlying type is checked and the
+        # required-ness is preserved (#625).
+        try:
+            Annotated = typing_provider.Annotated
+            ReadOnly = typing_provider.ReadOnly
+            Required = typing_provider.Required
+            NotRequired = typing_provider.NotRequired
+        except AttributeError:
+            pytest.skip(
+                f"'Annotated'/'ReadOnly'/'Required'/'NotRequired' not found in "
+                f"{typing_provider.__name__!r}"
+            )
+
+        class DummyDict(typing_provider.TypedDict):
+            a: Annotated[ReadOnly[int], 1]
+            b: Annotated[Required[int], 1]
+            c: Annotated[NotRequired[int], 1]
+            d: "Annotated[NotRequired[int], 1]"
+            e: Required[Annotated[int, 1]]
+            f: NotRequired[Annotated[int, 1]]
+
+        # a, b and e are required; c, d and f are optional.
+        check_type({"a": 1, "b": 2, "e": 5}, DummyDict)
+        check_type({"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6}, DummyDict)
+
+        # The underlying type is still checked through the Annotated wrapping.
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'a' of dict is not an instance of int"
+        ):
+            check_type({"a": "foo", "b": 2, "e": 5}, DummyDict)
+
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'c' of dict is not an instance of int"
+        ):
+            check_type({"a": 1, "b": 2, "c": "foo", "e": 5}, DummyDict)
+
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'd' of dict is not an instance of int"
+        ):
+            check_type({"a": 1, "b": 2, "d": "foo", "e": 5}, DummyDict)
+
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'e' of dict is not an instance of int"
+        ):
+            check_type({"a": 1, "b": 2, "e": "foo"}, DummyDict)
+
+        # Required-ness survives the unwrapping: missing required keys error,
+        # while omitting optional keys is fine.
+        with pytest.raises(TypeCheckError, match=r'is missing required key\(s\): "a"'):
+            check_type({"b": 2, "e": 5}, DummyDict)
+
+        with pytest.raises(TypeCheckError, match=r'is missing required key\(s\): "e"'):
+            check_type({"a": 1, "b": 2}, DummyDict)
+
+    def test_annotated_qualifiers_keep_metadata(self, typing_provider, monkeypatch):
+        # Unwrapping Annotated must not drop its metadata: plugins registered
+        # in checker_lookup_functions still see the extras, for plain
+        # Annotated fields as well as ones wrapping a qualifier.
+        try:
+            Annotated = typing_provider.Annotated
+            NotRequired = typing_provider.NotRequired
+        except AttributeError:
+            pytest.skip(
+                f"'Annotated'/'NotRequired' not found in {typing_provider.__name__!r}"
+            )
+
+        seen_extras = []
+
+        def lookup_func(origin_type, args, extras):
+            if origin_type is int and extras:
+                seen_extras.append(extras)
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup_func, *checker_lookup_functions],
+        )
+
+        class DummyDict(typing_provider.TypedDict):
+            x: Annotated[int, 1]
+            y: Annotated[NotRequired[Annotated[int, 2]], 3]
+
+        check_type({"x": 1, "y": 2}, DummyDict)
+        assert seen_extras == [(1,), (2, 3)]
 
     def test_required_pass(self, typing_provider):
         try:
