@@ -835,6 +835,7 @@ class TestTypedDict:
             pytest.param(lambda ro: Annotated[ro[int], "meta"], id="annotated"),
             pytest.param(lambda ro: ro[Annotated[int, "meta"]], id="annotated_inner"),
             pytest.param(lambda ro: ro["int"], id="forwardref"),
+            pytest.param(lambda ro: "ReadOnly[int]", id="string"),
         ],
     )
     def test_extra_items_qualifiers(self, typing_provider, make_extra_type):

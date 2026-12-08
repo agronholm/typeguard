@@ -26,7 +26,7 @@ This library adheres to
   (`#625 <https://github.com/agronholm/typeguard/issues/625>`_; PR by @cvas22)
 
 - Fixed the values of extra items in a ``TypedDict`` not being type checked when its
-  ``extra_items`` type is wrapped in ``ReadOnly`` (:pep:`728`)
+  ``extra_items`` type is wrapped in ``ReadOnly`` or given as a string (:pep:`728`)
   (`#636 <https://github.com/agronholm/typeguard/issues/636>`_; PR by @cvas22)
 
 **4.6.1** (2026-11-19)

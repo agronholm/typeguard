@@ -314,6 +314,10 @@ def check_typed_dict(
             )
             raise TypeCheckError(f"has unexpected extra key(s): {keys_formatted}")
 
+        # Unlike field annotations, a string extra_items isn't turned into a ForwardRef
+        if isinstance(argtype, str):
+            argtype = ForwardRef(argtype, module=origin_type.__module__)
+
         argtype, _ = _strip_typeddict_qualifiers(argtype, memo)
         for key in extra_keys:
             argvalue = value[key]
