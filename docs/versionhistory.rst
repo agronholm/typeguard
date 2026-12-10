@@ -4,6 +4,14 @@ Version history
 This library adheres to
 `Semantic Versioning 2.0 <https://semver.org/#semantic-versioning-200>`_.
 
+**UNRELEASED**
+
+- Fixed the import hook reading and writing the bytecode of modules imported by an
+  instrumented module from the typeguard-specific bytecode cache, which could make a
+  later run silently skip the type checks of those modules, or load stale instrumented
+  code for modules that were not meant to be instrumented
+  (`#663 <https://github.com/agronholm/typeguard/pull/663>`_; PR by @marco8154)
+
 **4.7.0** (2026-12-06)
 
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
