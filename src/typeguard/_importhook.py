@@ -10,7 +10,7 @@ from importlib.machinery import ModuleSpec, SourceFileLoader
 from importlib.util import cache_from_source, decode_source
 from inspect import isclass
 from os import PathLike
-from types import CodeType, ModuleType, TracebackType
+from types import CodeType, TracebackType
 from typing import TypeVar
 from unittest.mock import patch
 
@@ -119,14 +119,15 @@ class TypeguardLoader(SourceFileLoader):
                 dont_inherit=True,
             )
 
-    def exec_module(self, module: ModuleType) -> None:
+    def get_code(self, fullname: str) -> CodeType | None:
         # Use a custom optimization marker – the import lock should make this monkey
-        # patch safe
+        # patch safe. Only patch while this module's code is loaded, not while it is
+        # executed, so that modules it imports keep using their regular bytecode cache.
         with patch(
             "importlib._bootstrap_external.cache_from_source",
             optimized_cache_from_source,
         ):
-            super().exec_module(module)
+            return super().get_code(fullname)
 
 
 class TypeguardFinder(MetaPathFinder):

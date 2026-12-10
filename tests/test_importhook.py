@@ -97,3 +97,27 @@ def test_debug_instrumentation(monkeypatch, capsys):
     path_str = str(dummy_module_path)
     assert f"Source code of {path_str!r} after instrumentation:" in err
     assert "class DummyClass" in err
+
+
+def test_nested_import_bytecode_cache(tmp_path, monkeypatch):
+    """
+    A module that is imported by an instrumented module, but is not instrumented
+    itself, must not be cached as if it had been instrumented.
+    """
+    (tmp_path / "outermodule.py").write_text("import innermodule\n")
+    (tmp_path / "innermodule.py").write_text("def func(x: int) -> None:\n    pass\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    try:
+        with install_import_hook(["outermodule"]):
+            import_module("outermodule")
+
+        del sys.modules["innermodule"]
+        with install_import_hook(["innermodule"]):
+            innermodule = import_module("innermodule")
+
+        pytest.raises(TypeCheckError, innermodule.func, "foo").match(
+            r'argument "x" \(str\) is not an instance of int'
+        )
+    finally:
+        sys.modules.pop("outermodule", None)
+        sys.modules.pop("innermodule", None)
