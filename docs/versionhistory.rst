@@ -4,6 +4,12 @@ Version history
 This library adheres to
 `Semantic Versioning 2.0 <https://semver.org/#semantic-versioning-200>`_.
 
+**UNRELEASED**
+
+- Fixed type checking of extra values in a ``TypedDict`` when ``extra_items`` is
+  wrapped in ``ReadOnly``
+  (`#596 <https://github.com/agronholm/typeguard/pull/596>`_, PR by @agammann)
+
 **4.7.0** (2026-12-06)
 
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
