@@ -56,15 +56,14 @@ def _fixture_module(name: str, method: str):
         if instrumented_cached_module_path.exists():
             instrumented_cached_module_path.unlink()
 
-        with install_import_hook([name]):
-            with warnings.catch_warnings():
-                warnings.filterwarnings("error", module="typeguard")
-                if name in sys.modules:
-                    module = import_module(name)
-                    importlib.reload(module)
-                else:
-                    module = import_module(name)
-                return module
+        with install_import_hook([name]), warnings.catch_warnings():
+            warnings.filterwarnings("error", module="typeguard")
+            if name in sys.modules:
+                module = import_module(name)
+                importlib.reload(module)
+            else:
+                module = import_module(name)
+            return module
     finally:
         sys.path.remove(str(this_dir))
 
@@ -100,16 +99,25 @@ def test_type_checked_func_error(dummymodule):
     )
 
 
+@pytest.mark.parametrize("value", [True, False])
+def test_typeis_return_valid(dummymodule, value):
+    assert dummymodule.typeis_func(value) is value
+
+
+@pytest.mark.parametrize("value", [1, "truthy", None])
+def test_typeis_return_invalid(dummymodule, value):
+    with pytest.raises(
+        TypeCheckError, match=r"the return value .* is not an instance of bool"
+    ):
+        dummymodule.typeis_func(value)
+
+
 def test_non_type_checked_func(dummymodule):
     assert dummymodule.non_type_checked_func("bah", 9) == "foo"
 
 
-def test_non_type_checked_decorated_func(dummymodule):
-    assert dummymodule.non_type_checked_func("bah", 9) == "foo"
-
-
 def test_typeguard_ignored_func(dummymodule):
-    assert dummymodule.non_type_checked_func("bah", 9) == "foo"
+    assert dummymodule.non_typeguard_checked_func("bah", 9) == "foo"
 
 
 def test_type_checked_method(dummymodule):
