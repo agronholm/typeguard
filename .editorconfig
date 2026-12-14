@@ -1,0 +1,15 @@
+root = true
+
+[*]
+charset = utf-8
+# local: Typeguard uses spaces, including in TOML and INI files.
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+end_of_line = lf
+
+[*.py]
+max_line_length = 88
+
+[*.{yml,yaml}]
+indent_size = 2
