@@ -34,7 +34,7 @@ external sources::
         phone: str
         address: str
 
-     with open("people.json") as f:
+    with open("people.json") as f:
         people = check_type(json.load(f), List[Person])
 
 With this code, static type checkers will recognize the type of ``people`` to be
@@ -246,7 +246,7 @@ For example, the following snippet will only import the decorator during a pytes
         from typing import TypeVar
         _T = TypeVar("_T")
 
-        def typechecked(target: _T, **kwargs) -> _T:
+        def typechecked(target: _T | None = None, **kwargs) -> _T:
             return target if target else typechecked
 
 .. _pytest: https://docs.pytest.org/
