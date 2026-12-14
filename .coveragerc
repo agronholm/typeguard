@@ -1,0 +1,10 @@
+[run]
+# local
+source = typeguard
+
+[report]
+show_missing = true
+# local: preserve the existing exclusions rather than add skeleton's rules.
+exclude_lines =
+    pragma: no cover
+    if TYPE_CHECKING:
