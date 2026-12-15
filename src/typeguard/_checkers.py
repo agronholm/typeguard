@@ -806,10 +806,16 @@ def check_number(
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
 ) -> None:
+    # bool is a subclass of int, but a boolean is not an int/float/complex
+    # for type-checking purposes.
+    if isinstance(value, bool):
+        raise TypeCheckError("is not an instance of " + qualified_name(origin_type))
     if origin_type is complex and not isinstance(value, (complex, float, int)):
         raise TypeCheckError("is neither complex, float or int")
     elif origin_type is float and not isinstance(value, (float, int)):
         raise TypeCheckError("is neither float or int")
+    elif origin_type is int and not isinstance(value, int):
+        raise TypeCheckError("is not an instance of int")
 
 
 def check_io(
@@ -1175,6 +1181,7 @@ origin_type_checkers: dict[
     dict: check_mapping,
     Dict: check_mapping,
     float: check_number,
+    int: check_number,
     frozenset: check_set,
     IO: check_io,
     collections.abc.ItemsView: check_items_view,

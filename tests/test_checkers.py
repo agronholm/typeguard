@@ -336,6 +336,17 @@ class TestLiteral:
         )
 
 
+class TestNumber:
+    def test_bool_is_not_int(self):
+        check_type(True, bool)
+        check_type(1, int)
+        check_type(1, float)
+        pytest.raises(TypeCheckError, check_type, True, int)
+        pytest.raises(TypeCheckError, check_type, True, float)
+        pytest.raises(TypeCheckError, check_type, True, complex)
+        pytest.raises(TypeCheckError, check_type, 1, bool)
+
+
 class TestMapping:
     class DummyMapping(collections.abc.Mapping):
         _values: ClassVar[dict[str, int]] = {"a": 1, "b": 10, "c": 100}
