@@ -1,9 +1,11 @@
 import asyncio
+import linecache
 import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
 from textwrap import dedent
+from types import ModuleType
 from typing import (
     Any,
     AsyncGenerator,
@@ -19,7 +21,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from typeguard import TypeCheckError, typechecked
+from typeguard import InstrumentationWarning, TypeCheckError, typechecked
 
 if sys.version_info >= (3, 11):
     from typing import Self
@@ -785,3 +787,92 @@ class TestAssignmentExpression:
             match=r"value assigned to x \(str\) is not an instance of int",
         ):
             foo()
+
+
+def test_typechecked_linecache_without_module_file(monkeypatch):
+    # Regression test for #521 (Colab / IPython cells in __main__ without __file__)
+    source = dedent(
+        """\
+        from typeguard import typechecked
+
+        @typechecked
+        def greet(name: str) -> str:
+            return f"Hello, {name}"
+
+        @typechecked
+        class Greeter:
+            def greet(self, name: str) -> str:
+                return f"Hi, {name}"
+        """
+    )
+    filename = "<ipython-input-1-e7fbb6fa91a6>"
+    main_mod = ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main_mod)
+    monkeypatch.setitem(
+        linecache.cache,
+        filename,
+        (len(source), None, source.splitlines(keepends=True), filename),
+    )
+
+    exec(compile(source, filename, "exec"), main_mod.__dict__)  # noqa: S102
+
+    assert main_mod.greet("world") == "Hello, world"
+    with pytest.raises(
+        TypeCheckError, match=r'argument "name" \(int\) is not an instance of str'
+    ):
+        main_mod.greet(123)
+
+    greeter = main_mod.Greeter()
+    assert greeter.greet("world") == "Hi, world"
+    with pytest.raises(
+        TypeCheckError, match=r'argument "name" \(int\) is not an instance of str'
+    ):
+        greeter.greet(123)
+
+
+def test_typechecked_file_backed_without_module_file(monkeypatch, tmp_path):
+    # Modern IPython / Jupyter cells write temp files while __main__ lacks __file__
+    source = dedent(
+        """\
+        from typeguard import typechecked
+
+        @typechecked
+        def greet(name: str) -> str:
+            return f"Hello, {name}"
+        """
+    )
+    cell_file = tmp_path / "ipykernel_cell.py"
+    cell_file.write_text(source, encoding="utf-8")
+    filename = str(cell_file)
+    main_mod = ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main_mod)
+
+    try:
+        exec(compile(source, filename, "exec"), main_mod.__dict__)  # noqa: S102
+    finally:
+        linecache.cache.pop(filename, None)
+
+    assert main_mod.greet("world") == "Hello, world"
+    with pytest.raises(
+        TypeCheckError, match=r'argument "name" \(int\) is not an instance of str'
+    ):
+        main_mod.greet(123)
+
+
+def test_typechecked_missing_source_warns(monkeypatch):
+    source = dedent(
+        """\
+        from typeguard import typechecked
+
+        @typechecked
+        def greet(name: str) -> str:
+            return f"Hello, {name}"
+        """
+    )
+    main_mod = ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main_mod)
+
+    with pytest.warns(InstrumentationWarning, match="cannot retrieve source code"):
+        exec(compile(source, "<unavailable>", "exec"), main_mod.__dict__)  # noqa: S102
+
+    assert main_mod.greet(123) == "Hello, 123"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import linecache
 import sys
 from collections.abc import Sequence
 from functools import partial
@@ -52,6 +53,26 @@ def find_target_function(
     return None
 
 
+def _get_module_source(f: Any) -> str | None:
+    """Return source text containing ``f``, falling back to ``linecache``."""
+    filename = f.__code__.co_filename
+    if filename in linecache.cache:
+        linecache.checkcache(filename)
+        if lines := linecache.getlines(filename, f.__globals__):
+            return "".join(lines)
+
+    if module := sys.modules.get(f.__module__):
+        try:
+            return inspect.getsource(module)
+        except (OSError, TypeError):
+            pass
+
+    if lines := linecache.getlines(filename, f.__globals__):
+        return "".join(lines)
+
+    return None
+
+
 def instrument(f: T_CallableOrType) -> FunctionType | str:
     if not getattr(f, "__code__", None):
         return "no code associated"
@@ -66,7 +87,10 @@ def instrument(f: T_CallableOrType) -> FunctionType | str:
         )
 
     target_path = [item for item in f.__qualname__.split(".") if item != "<locals>"]
-    module_source = inspect.getsource(sys.modules[f.__module__])
+    module_source = _get_module_source(f)
+    if module_source is None:
+        return "cannot retrieve source code"
+
     module_ast = ast.parse(module_source)
     instrumentor = TypeguardTransformer(target_path, f.__code__.co_firstlineno)
     instrumentor.visit(module_ast)
