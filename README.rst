@@ -48,6 +48,16 @@ Two options are provided for code instrumentation:
    * requires the import hook to be installed before the targeted modules are imported
    * may clash with other import hooks
 
+Comparison with static type checkers
+------------------------------------
+
+Static type checkers such as `mypy <https://mypy-lang.org/>`_ analyze source code
+before execution and verify type consistency across all code paths without running the
+program. Typeguard complements static analysis by checking actual values at run time
+when instrumented functions run or when ``check_type()`` is called. This catches type
+mismatches in dynamic inputs such as parsed JSON, external API data, or unannotated
+callers that static analysis cannot observe beforehand.
+
 See the documentation_ for further information.
 
 .. _documentation: https://typeguard.readthedocs.io/en/latest/
