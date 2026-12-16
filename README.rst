@@ -48,6 +48,15 @@ Two options are provided for code instrumentation:
    * requires the import hook to be installed before the targeted modules are imported
    * may clash with other import hooks
 
+Installation
+------------
+
+Install the package from `PyPI <https://pypi.org/project/typeguard/>`_ with ``pip``:
+
+.. code-block:: bash
+
+    pip install typeguard
+
 See the documentation_ for further information.
 
 .. _documentation: https://typeguard.readthedocs.io/en/latest/
