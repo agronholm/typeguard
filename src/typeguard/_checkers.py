@@ -511,6 +511,11 @@ def check_tuple(
                 f"is not a named tuple of type {qualified_name(origin_type)}"
             )
 
+        field_types = {
+            name: annotation
+            for base in reversed(origin_type.__mro__)
+            for name, annotation in getattr(base, "__annotations__", {}).items()
+        }
         for name, field_type in field_types.items():
             try:
                 check_type_internal(getattr(value, name), field_type, memo)
