@@ -1212,6 +1212,31 @@ class TestTuple:
 
 
 class TestNamedTuple:
+    @pytest.mark.parametrize("annotation", [str, ClassVar[str]])
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_inherited_nonfield_annotations(self, annotation, empty):
+        class Mixin:
+            tag: annotation
+
+        class Record(NamedTuple):
+            value: int
+
+        class EmptyRecord(NamedTuple):
+            pass
+
+        base = EmptyRecord if empty else Record
+
+        class ChildRecord(base, Mixin):
+            pass
+
+        value = ChildRecord() if empty else ChildRecord(1)
+        assert check_type(value, ChildRecord) is value
+        if not empty:
+            with pytest.raises(
+                TypeCheckError, match="attribute 'value'.*is not an instance of int"
+            ):
+                check_type(ChildRecord("wrong"), ChildRecord)
+
     @pytest.mark.parametrize("depth", [1, 2])
     def test_inherited_field_type(self, depth):
         class EmployeeChild(Employee):
