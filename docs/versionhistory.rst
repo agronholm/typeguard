@@ -4,6 +4,12 @@ Version history
 This library adheres to
 `Semantic Versioning 2.0 <https://semver.org/#semantic-versioning-200>`_.
 
+**UNRELEASED**
+
+- Fixed ``NamedTuple`` subclasses skipping inherited field type checks while
+  preserving derived annotation overrides and nominal type checks
+  (`#671 <https://github.com/agronholm/typeguard/issues/671>`_; PR by @Gambit-Checkmate)
+
 **4.7.0** (2026-12-06)
 
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
