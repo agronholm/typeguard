@@ -41,6 +41,171 @@ def test_blanket_import():
         del sys.modules["dummymodule"]
 
 
+@pytest.mark.parametrize("callable_module", ["typing", "collections.abc"])
+def test_callable_forward_reference_during_class_definition(
+    tmp_path, monkeypatch, callable_module
+):
+    module_name = "callable_class_definition"
+    (tmp_path / f"{module_name}.py").write_text(
+        f"""from {callable_module} import Callable as Signature
+
+def preserve(function: Signature[["Controller", int], "Controller"]) -> Signature[["Controller", int], "Controller"]:
+    return function
+
+class Controller:
+    @preserve
+    def touch(self, limit: int) -> "Controller":
+        return self
+
+def accepts_controller(value: "Controller") -> None:
+    pass
+"""
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with install_import_hook(module_name):
+        module = import_module(module_name)
+    try:
+        controller = module.Controller()
+        assert controller.touch(1) is controller
+        module.accepts_controller(controller)
+        with pytest.raises(TypeCheckError, match="too few arguments"):
+            module.preserve(lambda: True)
+        with pytest.raises(TypeCheckError, match="Controller"):
+            module.accepts_controller(object())
+    finally:
+        del sys.modules[module_name]
+
+
+@pytest.mark.parametrize("use_hook", [True, False])
+def test_callable_helper_does_not_shadow_bindings(tmp_path, monkeypatch, use_hook):
+    module_name = "callable_helper_bindings"
+    package = tmp_path / "_is_callable_annotation__"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "sub.py").write_text(
+        '__all__ = ["_is_callable_annotation___"]\n_is_callable_annotation___ = False\n'
+    )
+    decorator = "" if use_hook else "@typechecked"
+    (tmp_path / f"{module_name}.py").write_text(
+        f"""from typing import Callable as Signature
+from typeguard import typechecked
+from _is_callable_annotation__.sub import *
+
+{decorator}
+def apply(cb: Signature[["int"], int], *, _is_callable_annotation=False):
+    return cb(4), _is_callable_annotation
+
+def outer(_is_callable_annotation_):
+    {decorator}
+    def inner(cb: Signature[["int"], int]):
+        return cb(4), _is_callable_annotation_
+    return inner
+
+{decorator}
+def local(cb: Signature[["int"], int]):
+    import _is_callable_annotation__.sub
+    import math as _is_callable_annotation
+    return cb(_is_callable_annotation.floor(4.5))
+
+_is_callable_annotation = False
+"""
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    if use_hook:
+        with install_import_hook(module_name):
+            module = import_module(module_name)
+    else:
+        module = import_module(module_name)
+
+    try:
+        assert module.apply(abs) == (4, False)
+        assert module.outer("original")(abs) == (4, "original")
+        assert module.local(abs) == 4
+        with pytest.raises(TypeCheckError, match="too few arguments"):
+            module.apply(lambda: True)
+    finally:
+        del sys.modules[module_name]
+        del sys.modules["_is_callable_annotation__.sub"]
+        del sys.modules["_is_callable_annotation__"]
+
+
+@pytest.mark.parametrize("rebind_before_definition", [True, False])
+def test_rebound_callable_alias(tmp_path, monkeypatch, rebind_before_definition):
+    module_name = "rebound_callable"
+    rebind = "Signature = tuple\n"
+    before = rebind if rebind_before_definition else ""
+    after = rebind if not rebind_before_definition else ""
+    (tmp_path / f"{module_name}.py").write_text(
+        f"""from __future__ import annotations
+from typing import Callable as Signature
+
+class Panel:
+    pass
+
+{before}def take(value: Signature["Panel", int]):
+    return value
+
+{after}"""
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with install_import_hook(module_name):
+        module = import_module(module_name)
+    try:
+        panel = module.Panel()
+        assert module.take((panel, 75)) == (panel, 75)
+        with pytest.raises(TypeCheckError, match="Panel"):
+            module.take(("not a Panel", 75))
+    finally:
+        del sys.modules[module_name]
+
+
+def test_rebound_callable_factory_evaluated_once(tmp_path, monkeypatch):
+    module_name = "rebound_callable_factory"
+    (tmp_path / f"{module_name}.py").write_text(
+        """from __future__ import annotations
+import typing as namespace
+
+class Panel:
+    pass
+
+lookups = []
+subscriptions = []
+
+class Replacement:
+    def __class_getitem__(cls, types):
+        subscriptions.append(types)
+        return tuple[types]
+
+class Namespace:
+    @property
+    def Callable(self):
+        lookups.append("Callable")
+        return Replacement
+
+namespace = Namespace()
+
+def take(value: namespace.Callable["Panel", int]):
+    return value, _typeguard_callable_origin
+
+_typeguard_callable_origin = "original variable"
+"""
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with install_import_hook(module_name):
+        module = import_module(module_name)
+    try:
+        panel = module.Panel()
+        assert module.take((panel, 75)) == ((panel, 75), "original variable")
+        assert module.lookups == ["Callable"]
+        assert module.subscriptions == [(module.Panel, int)]
+        with pytest.raises(TypeCheckError, match="Panel"):
+            module.take(("not a Panel", 75))
+        assert module.lookups == ["Callable", "Callable"]
+        assert module.subscriptions == [(module.Panel, int), (module.Panel, int)]
+    finally:
+        del sys.modules[module_name]
+
+
 def test_package_name_matching():
     """
     The path finder only matches configured (sub)packages.

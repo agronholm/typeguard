@@ -6,6 +6,10 @@ This library adheres to
 
 **4.7.0** (2026-12-06)
 
+- Fixed quoted forward references inside ``Callable`` annotations raising ``NameError``
+  when an instrumented function runs during a class definition
+  (`#401 <https://github.com/agronholm/typeguard/issues/401>`_)
+
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
   ``OrderedDict`` annotations; the key and value types were previously ignored, and a
   plain ``dict`` was accepted for any of them

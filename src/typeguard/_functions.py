@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import warnings
+from collections.abc import Callable as ABCCallable
 from collections.abc import Sequence
 from inspect import Parameter, signature
 from typing import Any, Callable, NoReturn, TypeVar, Union, get_type_hints, overload
@@ -24,6 +25,10 @@ else:
 
 T = TypeVar("T")
 TypeCheckFailCallback: TypeAlias = Callable[[TypeCheckError, TypeCheckMemo], Any]
+
+
+def _is_callable_annotation(origin: object) -> bool:
+    return origin is Callable or origin is ABCCallable
 
 
 @overload
