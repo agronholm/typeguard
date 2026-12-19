@@ -76,6 +76,59 @@ def accepts_controller(value: "Controller") -> None:
         del sys.modules[module_name]
 
 
+@pytest.mark.parametrize("use_hook", [True, False])
+def test_callable_helper_does_not_shadow_bindings(tmp_path, monkeypatch, use_hook):
+    module_name = "callable_helper_bindings"
+    package = tmp_path / "_is_callable_annotation__"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "sub.py").write_text(
+        '__all__ = ["_is_callable_annotation___"]\n_is_callable_annotation___ = False\n'
+    )
+    decorator = "" if use_hook else "@typechecked"
+    (tmp_path / f"{module_name}.py").write_text(
+        f"""from typing import Callable as Signature
+from typeguard import typechecked
+from _is_callable_annotation__.sub import *
+
+{decorator}
+def apply(cb: Signature[["int"], int], *, _is_callable_annotation=False):
+    return cb(4), _is_callable_annotation
+
+def outer(_is_callable_annotation_):
+    {decorator}
+    def inner(cb: Signature[["int"], int]):
+        return cb(4), _is_callable_annotation_
+    return inner
+
+{decorator}
+def local(cb: Signature[["int"], int]):
+    import _is_callable_annotation__.sub
+    import math as _is_callable_annotation
+    return cb(_is_callable_annotation.floor(4.5))
+
+_is_callable_annotation = False
+"""
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    if use_hook:
+        with install_import_hook(module_name):
+            module = import_module(module_name)
+    else:
+        module = import_module(module_name)
+
+    try:
+        assert module.apply(abs) == (4, False)
+        assert module.outer("original")(abs) == (4, "original")
+        assert module.local(abs) == 4
+        with pytest.raises(TypeCheckError, match="too few arguments"):
+            module.apply(lambda: True)
+    finally:
+        del sys.modules[module_name]
+        del sys.modules["_is_callable_annotation__.sub"]
+        del sys.modules["_is_callable_annotation__"]
+
+
 @pytest.mark.parametrize("rebind_before_definition", [True, False])
 def test_rebound_callable_alias(tmp_path, monkeypatch, rebind_before_definition):
     module_name = "rebound_callable"

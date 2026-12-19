@@ -139,6 +139,7 @@ class TransformMemo:
     should_instrument: bool = field(init=False, default=True)
     variable_annotations: dict[str, expr] = field(init=False, default_factory=dict)
     configuration_overrides: dict[str, Any] = field(init=False, default_factory=dict)
+    callable_import: alias | None = field(init=False, default=None)
     code_inject_index: int = field(init=False, default=0)
 
     def __post_init__(self) -> None:
@@ -227,8 +228,11 @@ class TransformMemo:
 
     def insert_imports(self, node: Module | FunctionDef | AsyncFunctionDef) -> None:
         """Insert imports needed by injected code."""
-        if not self.load_names:
-            return
+        if self.callable_import is not None:
+            node.body.insert(
+                self.code_inject_index,
+                ImportFrom("typeguard._functions", [self.callable_import], 0),
+            )
 
         # Insert imports after any "from __future__ ..." imports and any docstring
         for modulename, names in self.load_names.items():
@@ -428,9 +432,7 @@ class AnnotationTransformer(NodeTransformer):
 
                 factory_load, factory_store = self.transformer._callable_origin_names()
                 test = Call(
-                    self.transformer._get_import(
-                        "typeguard._functions", "_is_callable_annotation"
-                    ),
+                    self.transformer._callable_helper,
                     [NamedExpr(factory_store, node.value)],
                     [],
                 )
@@ -534,10 +536,15 @@ class TypeguardTransformer(NodeTransformer):
         self.target_node: FunctionDef | AsyncFunctionDef | None = None
         self.target_lineno = target_lineno
         self._callable_origin: tuple[Name, Name] | None = None
+        self._callable_helper = Name("", Load())
+        self._callable_import = alias("_is_callable_annotation")
 
     def _callable_origin_names(self) -> tuple[Name, Name]:
         if self._callable_origin is None:
             self._callable_origin = (Name("", Load()), Name("", Store()))
+
+        # A later star import can overwrite any module-level alias.
+        self._memo.callable_import = self._callable_import
 
         return self._callable_origin
 
@@ -649,10 +656,16 @@ class TypeguardTransformer(NodeTransformer):
         self._module_memo.insert_imports(node)
 
         if self._callable_origin is not None:
-            # Allocate the temporary after all annotations have been rewritten so
-            # it cannot shadow names in the source or in a decoded annotation.
+            # Allocate both names after rewriting annotations. Even a module-level
+            # import can be shadowed by a parameter or local in a nested function.
             used_names: set[str] = set()
             for child in walk(node):
+                if isinstance(child, alias):
+                    if child is not self._callable_import:
+                        # An unaliased dotted import binds its top-level package.
+                        used_names.add(child.asname or child.name.partition(".")[0])
+                    continue
+
                 for _, value in ast.iter_fields(child):
                     if isinstance(value, str):
                         used_names.add(value)
@@ -661,12 +674,20 @@ class TypeguardTransformer(NodeTransformer):
                             item for item in value if isinstance(item, str)
                         )
 
-            name = "_typeguard_callable_origin"
-            while name in used_names:
-                name += "_"
+            def unused_name(name: str) -> str:
+                while name in used_names:
+                    name += "_"
 
+                return name
+
+            name = unused_name("_typeguard_callable_origin")
             for reference in self._callable_origin:
                 reference.id = name
+
+            helper = self._callable_import.name
+            self._callable_helper.id = unused_name(helper)
+            if self._callable_helper.id != helper:
+                self._callable_import.asname = self._callable_helper.id
 
         fix_missing_locations(node)
         return node
