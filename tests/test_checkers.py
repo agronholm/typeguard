@@ -9,6 +9,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from typing import (
     IO,
+    TYPE_CHECKING,
     AbstractSet,
     Annotated,
     Any,
@@ -1212,6 +1213,48 @@ class TestTuple:
 
 
 class TestNamedTuple:
+    @pytest.mark.parametrize("kind", ["mixin", "inherited"])
+    def test_plain_tuple_subclass_inherited_annotations(self, kind):
+        class Tagged:
+            tag: str
+
+        class WithMixin(tuple, Tagged):
+            pass
+
+        class AnnotatedTuple(tuple):
+            note: str
+
+        class InheritedTuple(AnnotatedTuple):
+            pass
+
+        annotation = WithMixin if kind == "mixin" else InheritedTuple
+        value = annotation((1, 2))
+        assert check_type(value, annotation) is value
+        with pytest.raises(TypeCheckError, match="is not a named tuple of type"):
+            check_type((1, 2), annotation)
+
+    @pytest.mark.skipif(sys.version_info < (3, 14), reason="deferred annotations")
+    def test_ignored_mixin_annotations_not_evaluated(self):
+        if TYPE_CHECKING:
+            # The regression requires an annotation unavailable at runtime.
+            from decimal import Decimal  # noqa: TC004
+
+        class Priced:
+            price: Decimal
+
+        class Record(NamedTuple):
+            value: int
+
+        class Item(Record, Priced):
+            pass
+
+        value = Item(1)
+        assert check_type(value, Item) is value
+        with pytest.raises(
+            TypeCheckError, match="attribute 'value'.*is not an instance of int"
+        ):
+            check_type(Item("wrong"), Item)
+
     @pytest.mark.parametrize("annotation", [str, ClassVar[str]])
     @pytest.mark.parametrize("empty", [False, True])
     def test_inherited_nonfield_annotations(self, annotation, empty):
