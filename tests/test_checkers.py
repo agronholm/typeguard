@@ -9,6 +9,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from typing import (
     IO,
+    TYPE_CHECKING,
     AbstractSet,
     Annotated,
     Any,
@@ -1212,6 +1213,133 @@ class TestTuple:
 
 
 class TestNamedTuple:
+    @pytest.mark.parametrize("kind", ["mixin", "inherited"])
+    def test_plain_tuple_subclass_inherited_annotations(self, kind):
+        class Tagged:
+            tag: str
+
+        class WithMixin(tuple, Tagged):
+            pass
+
+        class AnnotatedTuple(tuple):
+            note: str
+
+        class InheritedTuple(AnnotatedTuple):
+            pass
+
+        annotation = WithMixin if kind == "mixin" else InheritedTuple
+        value = annotation((1, 2))
+        assert check_type(value, annotation) is value
+        with pytest.raises(TypeCheckError, match="is not a named tuple of type"):
+            check_type((1, 2), annotation)
+
+    @pytest.mark.skipif(sys.version_info < (3, 14), reason="deferred annotations")
+    def test_ignored_mixin_annotations_not_evaluated(self):
+        if TYPE_CHECKING:
+            # The regression requires an annotation unavailable at runtime.
+            from decimal import Decimal  # noqa: TC004
+
+        class Priced:
+            price: Decimal
+
+        class Record(NamedTuple):
+            value: int
+
+        class Item(Record, Priced):
+            pass
+
+        value = Item(1)
+        assert check_type(value, Item) is value
+        with pytest.raises(
+            TypeCheckError, match="attribute 'value'.*is not an instance of int"
+        ):
+            check_type(Item("wrong"), Item)
+
+    @pytest.mark.parametrize("annotation", [str, ClassVar[str]])
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_inherited_nonfield_annotations(self, annotation, empty):
+        class Mixin:
+            tag: annotation
+
+        class Record(NamedTuple):
+            value: int
+
+        class EmptyRecord(NamedTuple):
+            pass
+
+        base = EmptyRecord if empty else Record
+
+        class ChildRecord(base, Mixin):
+            pass
+
+        value = ChildRecord() if empty else ChildRecord(1)
+        assert check_type(value, ChildRecord) is value
+        if not empty:
+            with pytest.raises(
+                TypeCheckError, match="attribute 'value'.*is not an instance of int"
+            ):
+                check_type(ChildRecord("wrong"), ChildRecord)
+
+    @pytest.mark.parametrize("depth", [1, 2])
+    def test_inherited_field_type(self, depth):
+        class EmployeeChild(Employee):
+            pass
+
+        class EmployeeGrandchild(EmployeeChild):
+            pass
+
+        annotation = EmployeeChild if depth == 1 else EmployeeGrandchild
+        value = annotation(2, 1)
+        with pytest.raises(
+            TypeCheckError, match="attribute 'name'.*is not an instance of str"
+        ):
+            check_type(value, annotation)
+
+    def test_inherited_valid(self):
+        class EmployeeChild(Employee):
+            pass
+
+        value = EmployeeChild("bob", 1)
+        assert check_type(value, EmployeeChild) is value
+        assert EmployeeChild.__annotations__ == {}
+
+    def test_inherited_nominal_type(self):
+        class EmployeeChild(Employee):
+            pass
+
+        with pytest.raises(TypeCheckError, match="is not a named tuple of type"):
+            check_type(Employee("bob", 1), EmployeeChild)
+
+    @pytest.mark.parametrize("depth", [1, 2])
+    def test_reannotated_field_keeps_inherited_checks(self, depth):
+        class EmployeeChild(Employee):
+            id: str
+
+        class EmployeeGrandchild(EmployeeChild):
+            pass
+
+        annotation = EmployeeChild if depth == 1 else EmployeeGrandchild
+        with pytest.raises(
+            TypeCheckError, match="attribute 'name'.*is not an instance of str"
+        ):
+            check_type(annotation(2, "employee-id"), annotation)
+
+    def test_nearest_field_annotation_wins(self):
+        class EmployeeChild(Employee):
+            id: str
+
+        class EmployeeGrandchild(EmployeeChild):
+            pass
+
+        value = EmployeeGrandchild("bob", "employee-id")
+        assert check_type(value, EmployeeGrandchild) is value
+        assert EmployeeChild.__annotations__ == {"id": str}
+        assert EmployeeGrandchild.__annotations__ == {}
+        with pytest.raises(
+            TypeCheckError, match="attribute 'id'.*is not an instance of str"
+        ):
+            check_type(EmployeeGrandchild("bob", 1), EmployeeGrandchild)
+
     def test_empty_valid(self):
         class Empty(NamedTuple):
             pass

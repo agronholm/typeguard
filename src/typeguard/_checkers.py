@@ -511,6 +511,14 @@ def check_tuple(
                 f"is not a named tuple of type {qualified_name(origin_type)}"
             )
 
+        if (field_names := getattr(origin_type, "_fields", None)) is not None:
+            field_types = {
+                name: annotation
+                for base in reversed(origin_type.__mro__)
+                if hasattr(base, "_fields")
+                for name, annotation in getattr(base, "__annotations__", {}).items()
+                if name in field_names
+            }
         for name, field_type in field_types.items():
             try:
                 check_type_internal(getattr(value, name), field_type, memo)
