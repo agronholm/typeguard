@@ -28,6 +28,9 @@ This library adheres to
 - Added support for checking ``TypeIs`` return values as booleans
   (`#616 <https://github.com/agronholm/typeguard/pull/616>`_; PR by @Skytuhua)
 
+- Fixed ``suppress_type_checks()`` suppressing checks in unrelated asyncio tasks and in the caller of a suspended generator, by making suppression context-local and scoping it to each generator/coroutine step
+  (`#640 <https://github.com/agronholm/typeguard/pull/640>`_; PR by @feiiiiii5)
+
 - Fixed PEP 604 unions inside ``type[...]`` bypassing the union checker, causing
   unions containing ``Any`` to reject valid classes and losing per-member errors
   for other unions
