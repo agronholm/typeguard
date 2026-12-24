@@ -200,6 +200,88 @@ def test_decorator_async_generator_body_suppresses():
     pytest.raises(TypeCheckError, check_type, 1, str)
 
 
+def test_decorator_async_generator_preserves_asend_and_athrow():
+    error = ValueError("injected")
+
+    @suppress_type_checks
+    async def foo():
+        sent = yield "initial"
+        check_type(1, str)
+        try:
+            yield sent
+        except ValueError as exc:
+            assert exc is error
+            check_type(1, str)
+            yield "caught"
+
+    async def run():
+        gen = foo()
+        assert await anext(gen) == "initial"
+        assert await gen.asend("sent") == "sent"
+        with pytest.raises(TypeCheckError):
+            check_type(1, str)
+        assert await gen.athrow(error) == "caught"
+        with pytest.raises(StopAsyncIteration):
+            await anext(gen)
+
+    asyncio.run(run())
+
+
+def test_decorator_async_generator_cleanup_suppressed():
+    finalized = []
+
+    @suppress_type_checks
+    async def foo():
+        try:
+            yield "initial"
+        finally:
+            check_type(1, str)
+            finalized.append(True)
+
+    async def run():
+        gen = foo()
+        before = suppression_level()
+        assert await anext(gen) == "initial"
+        assert suppression_level() == before
+        await gen.aclose()
+        assert suppression_level() == before
+        assert finalized == [True]
+        with pytest.raises(TypeCheckError):
+            check_type(1, str)
+
+    asyncio.run(run())
+
+
+def test_decorator_async_generator_cancellation_restores_context():
+    entered = asyncio.Event()
+    finalized = []
+
+    @suppress_type_checks
+    async def foo():
+        try:
+            entered.set()
+            await asyncio.Event().wait()
+            yield "unreachable"
+        finally:
+            check_type(1, str)
+            finalized.append(True)
+
+    async def run():
+        gen = foo()
+        before = suppression_level()
+        task = asyncio.ensure_future(anext(gen))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert finalized == [True]
+        assert suppression_level() == before
+        with pytest.raises(TypeCheckError):
+            check_type(1, str)
+
+    asyncio.run(run())
+
+
 # Function kind is preserved
 
 

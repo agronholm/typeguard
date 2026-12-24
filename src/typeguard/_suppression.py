@@ -115,17 +115,29 @@ def suppress_type_checks(
         assert func is not None
         gen = cast(AsyncGenerator[Any, Any], func(*args, **kwargs))
         sent: Any = None
+        thrown: BaseException | None = None
         try:
             while True:
-                # asend(None) is equivalent to __anext__() for a fresh generator.
                 with _suppression():
                     try:
-                        value = await gen.asend(sent)
+                        if thrown is None:
+                            value = await gen.asend(sent)
+                        else:
+                            value = await gen.athrow(thrown)
                     except StopAsyncIteration:
                         return
-                sent = yield value
+
+                # Only forward exceptions injected at the suspended yield,
+                # not errors raised by the wrapped generator itself.
+                try:
+                    sent = yield value
+                except BaseException as exc:  # noqa: BLE001
+                    thrown = exc
+                else:
+                    thrown = None
         finally:
-            await gen.aclose()
+            with _suppression():
+                await gen.aclose()
 
     if func is None:
         # Context manager mode
