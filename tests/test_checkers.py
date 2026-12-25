@@ -7,6 +7,7 @@ from datetime import timedelta
 from functools import partial
 from io import BytesIO, StringIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile, SpooledTemporaryFile, TemporaryFile
 from typing import (
     IO,
     AbstractSet,
@@ -1469,6 +1470,46 @@ class TestType:
 
 
 class TestIO:
+    @pytest.mark.parametrize("factory", [NamedTemporaryFile, TemporaryFile])
+    @pytest.mark.parametrize(
+        "mode, annotation",
+        [
+            ("w+", IO),
+            ("w+", IO[str]),
+            ("w+", TextIO),
+            ("w+b", IO),
+            ("w+b", IO[bytes]),
+            ("w+b", BinaryIO),
+        ],
+    )
+    def test_tempfile_valid(self, factory, mode, annotation):
+        with factory(mode) as f:
+            check_type(f, annotation)
+
+    @pytest.mark.parametrize("max_size", [0, 1], ids=["in_memory", "rolled_over"])
+    @pytest.mark.parametrize(
+        "mode, annotation",
+        [
+            ("w+", IO),
+            ("w+", IO[str]),
+            ("w+", TextIO),
+            ("w+b", IO),
+            ("w+b", IO[bytes]),
+            ("w+b", BinaryIO),
+        ],
+    )
+    def test_spooled_tempfile_valid(self, max_size, mode, annotation):
+        with SpooledTemporaryFile(max_size=max_size, mode=mode) as f:
+            f.write(b"ab" if "b" in mode else "ab")
+            check_type(f, annotation)
+
+    @pytest.mark.parametrize("factory", [NamedTemporaryFile, SpooledTemporaryFile])
+    def test_tempfile_fail(self, factory):
+        with factory(mode="w+") as f:
+            pytest.raises(TypeCheckError, check_type, f, IO[bytes]).match(
+                "is not a binary I/O object"
+            )
+
     @pytest.mark.parametrize(
         "annotation",
         [

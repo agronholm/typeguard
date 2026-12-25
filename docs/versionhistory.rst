@@ -3,6 +3,12 @@ Version history
 
 This library adheres to
 `Semantic Versioning 2.0 <https://semver.org/#semantic-versioning-200>`_.
+**UNRELEASED**
+
+- Fixed ``IO``, ``IO[str]``, ``IO[bytes]``, ``TextIO`` and ``BinaryIO`` annotations
+  rejecting the file objects returned by ``tempfile.NamedTemporaryFile``,
+  ``tempfile.SpooledTemporaryFile`` and (on Windows) ``tempfile.TemporaryFile``
+  (PR by @N1d1as)
 
 **4.7.0** (2026-12-06)
 

@@ -13,6 +13,7 @@ from enum import Enum
 from inspect import Parameter, isclass
 from io import BufferedIOBase, IOBase, RawIOBase, TextIOBase
 from itertools import zip_longest
+from tempfile import SpooledTemporaryFile, _TemporaryFileWrapper
 from textwrap import indent
 from types import UnionType
 from typing import (
@@ -818,6 +819,14 @@ def check_io(
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
 ) -> None:
+    # tempfile's file objects proxy a real file without subclassing its I/O base class.
+    # A rolled over SpooledTemporaryFile can hold a wrapper (NamedTemporaryFile).
+    if isinstance(value, SpooledTemporaryFile):
+        value = value._file
+
+    if isinstance(value, _TemporaryFileWrapper):
+        value = value.file
+
     if origin_type is TextIO or (origin_type is IO and args == (str,)):
         if not isinstance(value, TextIOBase):
             raise TypeCheckError("is not a text based I/O object")
