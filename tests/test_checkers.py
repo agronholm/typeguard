@@ -1,6 +1,7 @@
 import collections.abc
 import re
 import sys
+import tempfile
 import types
 from contextlib import nullcontext
 from datetime import timedelta
@@ -51,6 +52,7 @@ from typing import (
     Union,
     ValuesView,
 )
+from unittest.mock import create_autospec
 
 import pytest
 from typing_extensions import LiteralString
@@ -2173,3 +2175,8 @@ def test_check_against_tuple_success():
 
 def test_check_against_tuple_failure():
     pytest.raises(TypeCheckError, check_type, "aa", (int, bytes))
+
+
+def test_autospecced_spooled_temporary_file_io():
+    value = create_autospec(tempfile.SpooledTemporaryFile, instance=True)
+    check_type(value, IO)

@@ -822,10 +822,10 @@ def check_io(
     # tempfile's file objects proxy a real file without subclassing its I/O base class.
     # A rolled over SpooledTemporaryFile can hold a wrapper (NamedTemporaryFile).
     if isinstance(value, SpooledTemporaryFile):
-        value = value._file
+        value = getattr(value, "_file", value)
 
     if isinstance(value, _TemporaryFileWrapper):
-        value = value.file
+        value = getattr(value, "file", value)
 
     if origin_type is TextIO or (origin_type is IO and args == (str,)):
         if not isinstance(value, TextIOBase):
