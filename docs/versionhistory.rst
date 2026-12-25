@@ -4,6 +4,11 @@ Version history
 This library adheres to
 `Semantic Versioning 2.0 <https://semver.org/#semantic-versioning-200>`_.
 
+**UNRELEASED**
+
+- Fixed ``Annotated[Any, ...]`` crashing with ``TypeError`` and forward references
+  wrapped in ``Annotated`` or ``TypeAliasType`` silently skipping type checking
+
 **4.7.0** (2026-12-06)
 
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
