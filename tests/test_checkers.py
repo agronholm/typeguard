@@ -2177,6 +2177,10 @@ def test_check_against_tuple_failure():
     pytest.raises(TypeCheckError, check_type, "aa", (int, bytes))
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11),
+    reason="SpooledTemporaryFile does not subclass IOBase before Python 3.11",
+)
 def test_autospecced_spooled_temporary_file_io():
     value = create_autospec(tempfile.SpooledTemporaryFile, instance=True)
     check_type(value, IO)
