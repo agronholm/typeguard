@@ -9,7 +9,7 @@ This library adheres to
 - Fixed ``IO``, ``IO[str]``, ``IO[bytes]``, ``TextIO`` and ``BinaryIO`` annotations
   rejecting the file objects returned by ``tempfile.NamedTemporaryFile``,
   ``tempfile.SpooledTemporaryFile`` and (on Windows) ``tempfile.TemporaryFile``
-  (PR by @N1d1as)
+  (`#677 <https://github.com/agronholm/typeguard/pull/677>`_; PR by @N1d1as)
 
 **4.7.0** (2026-12-06)
 
