@@ -35,6 +35,7 @@ from typing import (
     Match,
     MutableMapping,
     NamedTuple,
+    NewType,
     OrderedDict,
     ParamSpec,
     Pattern,
@@ -1426,6 +1427,18 @@ class TestType:
 
     def test_parametrized_value(self):
         check_type(list[str], type[list[str]])
+
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            pytest.param(type[NewType("UserId", int)], id="plain"),
+            pytest.param(type[NewType("Nested", NewType("UserId", int))], id="nested"),
+            pytest.param(type[Union[str, NewType("UserId", int)]], id="union"),
+        ],
+    )
+    def test_newtype(self, annotation: Any):
+        check_type(int, annotation)
+        pytest.raises(TypeCheckError, check_type, bytes, annotation)
 
     @pytest.mark.parametrize(
         "value", [pytest.param(str, id="str"), pytest.param(int, id="int")]
