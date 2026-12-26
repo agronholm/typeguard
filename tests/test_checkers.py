@@ -2031,7 +2031,12 @@ class TestAnnotated:
             check_type(["invalid"], Annotated["list[int]", "meta"])
 
         assert check_type(None, Annotated["None", "meta"]) is None
-        with pytest.raises(TypeCheckError, match="int is not an instance of NoneType"):
+        expected = (
+            "int is not an instance of NoneType"
+            if sys.version_info < (3, 14)
+            else "int is not None"
+        )
+        with pytest.raises(TypeCheckError, match=expected):
             check_type(1, Annotated["None", "meta"])
 
     def test_forward_ref_nested_annotated_metadata(self, monkeypatch):
