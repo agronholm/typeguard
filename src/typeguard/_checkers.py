@@ -668,15 +668,6 @@ def check_class(
             )
 
 
-def check_type_alias(
-    value: Any,
-    origin_type: Any,
-    args: tuple[Any, ...],
-    memo: TypeCheckMemo,
-) -> None:
-    check_type_internal(value, origin_type.__value__, memo)
-
-
 def check_newtype(
     value: Any,
     origin_type: Any,
@@ -1099,56 +1090,79 @@ def check_type_internal(
         looking up forward references
     """
 
-    if isinstance(annotation, ForwardRef):
-        try:
-            annotation = evaluate_forwardref(annotation, memo)
-        except NameError:
-            if memo.config.forward_ref_policy is ForwardRefPolicy.ERROR:
-                raise
-            elif memo.config.forward_ref_policy is ForwardRefPolicy.WARN:
-                warnings.warn(
-                    f"Cannot resolve forward reference {annotation.__forward_arg__!r}",
-                    TypeHintWarning,
-                    stacklevel=get_stacklevel(),
-                )
+    extras: tuple[Any, ...] = ()
+    seen: set[Any] | None = None
+    while True:
+        while True:
+            if isinstance(annotation, ForwardRef):
+                if seen is None:
+                    seen = set()
+                elif annotation in seen:
+                    return
 
+                seen.add(annotation)
+                try:
+                    annotation = evaluate_forwardref(annotation, memo)
+                except NameError:
+                    if memo.config.forward_ref_policy is ForwardRefPolicy.ERROR:
+                        raise
+                    elif memo.config.forward_ref_policy is ForwardRefPolicy.WARN:
+                        warnings.warn(
+                            f"Cannot resolve forward reference "
+                            f"{annotation.__forward_arg__!r}",
+                            TypeHintWarning,
+                            stacklevel=get_stacklevel(),
+                        )
+
+                    return
+            elif (origin_type := get_origin(annotation)) is Annotated:
+                annotation, *extras_ = get_args(annotation)
+                extras = (*extras_, *extras)
+            else:
+                break
+
+        if isinstance(value, Mock):
             return
 
-    if type(annotation) in type_alias_types:
-        annotation = annotation.__value__
-
-    if annotation is Any or annotation is SubclassableAny or isinstance(value, Mock):
-        return
-
-    # Skip type checks if value is an instance of a class that inherits from Any
-    if not isclass(value) and SubclassableAny in type(value).__bases__:
-        return
-
-    extras: tuple[Any, ...]
-    origin_type = get_origin(annotation)
-    if origin_type is Annotated:
-        annotation, *extras_ = get_args(annotation)
-        extras = tuple(extras_)
-        origin_type = get_origin(annotation)
-    else:
-        extras = ()
-
-    if origin_type is not None:
-        args = get_args(annotation)
-
-        # Compatibility hack to distinguish between unparametrized and empty tuple
-        # (tuple[()]), necessary due to https://github.com/python/cpython/issues/91137
-        if origin_type in (tuple, Tuple) and annotation is not Tuple and not args:
-            args = ((),)
-    else:
-        origin_type = annotation
-        args = ()
-
-    for lookup_func in checker_lookup_functions:
-        checker = lookup_func(origin_type, args, extras)
-        if checker:
-            checker(value, origin_type, args, memo)
+        # Skip type checks if value is an instance of a class that inherits from Any
+        if not isclass(value) and SubclassableAny in type(value).__bases__:
             return
+
+        if not extras and (annotation is Any or annotation is SubclassableAny):
+            return
+
+        if origin_type is not None:
+            args = get_args(annotation)
+
+            # Compatibility hack to distinguish between unparametrized and empty tuple
+            # (tuple[()]), necessary due to https://github.com/python/cpython/issues/91137
+            if origin_type in (tuple, Tuple) and annotation is not Tuple and not args:
+                args = ((),)
+        else:
+            origin_type = annotation
+            args = ()
+
+        for lookup_func in checker_lookup_functions:
+            checker = lookup_func(origin_type, args, extras)
+            if checker:
+                checker(value, origin_type, args, memo)
+                return
+
+        if type(origin_type) in type_alias_types and not args:
+            if seen is None:
+                seen = set()
+            elif origin_type in seen:
+                return
+
+            seen.add(origin_type)
+            annotation = origin_type.__value__
+            extras = ()
+            continue
+
+        break
+
+    if origin_type is Any or origin_type is SubclassableAny:
+        return
 
     if isclass(origin_type):
         if not isinstance(value, origin_type):
@@ -1260,8 +1274,6 @@ def builtin_checker_lookup(
         return check_paramspec
     elif isinstance(origin_type, TypeVar):
         return check_typevar
-    elif type(origin_type) in type_alias_types and not args:
-        return check_type_alias
     elif origin_type.__class__ is NewType:
         return check_newtype
     elif isinstance(origin_type, _sentinel_types):

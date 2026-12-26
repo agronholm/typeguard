@@ -1981,6 +1981,115 @@ class TestAnnotated:
             "int is not an instance of str"
         )
 
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            pytest.param(Annotated[Any, "meta"], id="any"),
+            pytest.param(Annotated[SubclassableAny, "meta"], id="subclassable_any"),
+            pytest.param(Annotated[Annotated[Any, "inner"], "outer"], id="nested_any"),
+            pytest.param(Annotated["Any", "meta"], id="forward_ref_any"),
+        ],
+    )
+    def test_any(self, annotation):
+        assert check_type(123, annotation) == 123
+        assert check_type(None, annotation) is None
+
+    def test_any_custom_metadata_lookup(self, monkeypatch):
+        seen = []
+
+        def check_positive(value, origin_type, args, memo):
+            if not isinstance(value, int) or value <= 0:
+                raise TypeCheckError("is not positive")
+
+        def lookup(origin_type, args, extras):
+            seen.append((origin_type, args, extras))
+            if "positive" in extras:
+                return check_positive
+
+            return None
+
+        from typeguard import checker_lookup_functions
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [*checker_lookup_functions, lookup],
+        )
+        assert check_type(5, Annotated[Any, "positive"]) == 5
+        assert seen == [(Any, (), ("positive",))]
+        with pytest.raises(TypeCheckError, match="is not positive"):
+            check_type(-1, Annotated[Any, "positive"])
+
+    def test_forward_ref(self):
+        assert check_type(1, Annotated["int", "meta"]) == 1
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", Annotated["int", "meta"])
+
+        assert check_type([1, 2], Annotated["list[int]", "meta"]) == [1, 2]
+        with pytest.raises(
+            TypeCheckError, match="item 0 of list is not an instance of int"
+        ):
+            check_type(["invalid"], Annotated["list[int]", "meta"])
+
+        assert check_type(None, Annotated["None", "meta"]) is None
+        expected = (
+            "int is not an instance of NoneType"
+            if sys.version_info < (3, 14)
+            else "int is not None"
+        )
+        with pytest.raises(TypeCheckError, match=expected):
+            check_type(1, Annotated["None", "meta"])
+
+    def test_forward_ref_nested_annotated_metadata(self, monkeypatch):
+        Inner = Annotated[int, "inner"]
+        seen = []
+
+        def lookup(origin_type, args, extras):
+            seen.append((origin_type, extras))
+
+        from typeguard import checker_lookup_functions
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup, *checker_lookup_functions],
+        )
+        assert check_type(1, Annotated["Inner", "outer"]) == 1
+        assert seen == [(int, ("inner", "outer"))]
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", Annotated["Inner", "outer"])
+
+    @pytest.mark.parametrize(
+        "policy, contextmanager",
+        [
+            pytest.param(ForwardRefPolicy.ERROR, pytest.raises(NameError), id="error"),
+            pytest.param(
+                ForwardRefPolicy.WARN, pytest.warns(TypeHintWarning), id="warn"
+            ),
+            pytest.param(ForwardRefPolicy.IGNORE, nullcontext(), id="ignore"),
+        ],
+    )
+    def test_forward_ref_policy(
+        self, policy: ForwardRefPolicy, contextmanager: ContextManager
+    ):
+        with contextmanager:
+            check_type(
+                1,
+                Annotated[ForwardRef("NonExistentType"), "meta"],
+                forward_ref_policy=policy,
+            )
+
+    def test_cyclic_forward_ref(self):
+        Cyclic = ForwardRef("Cyclic")
+        assert check_type(1, Cyclic) == 1
+
+        CyclicAnnotated = Annotated["CyclicAnnotated", "meta"]
+        assert check_type(1, CyclicAnnotated) == 1
+
+        ChainedB = ForwardRef("int")  # noqa: F841
+        ChainedA = ForwardRef("ChainedB")
+        assert check_type(1, ChainedA) == 1
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", ChainedA)
+
     @pytest.mark.parametrize("alias_value", [int, Annotated[int, "inner"]])
     def test_type_alias(self, typing_provider, alias_value):
         if not hasattr(typing_provider, "TypeAliasType"):
@@ -1991,6 +2100,28 @@ class TestAnnotated:
         assert check_type(1, annotation) == 1
         with pytest.raises(TypeCheckError, match="str is not an instance of int"):
             check_type("invalid", annotation)
+
+    def test_type_alias_forward_ref_and_annotated_any(self, typing_provider):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        ref_alias = typing_provider.TypeAliasType("RefAlias", ForwardRef("int"))
+        assert check_type(1, ref_alias) == 1
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", ref_alias)
+
+        nested_alias = typing_provider.TypeAliasType("NestedAlias", ref_alias)
+        assert check_type(1, nested_alias) == 1
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", nested_alias)
+
+        cyclic_alias = typing_provider.TypeAliasType(
+            "CyclicAlias", ForwardRef("cyclic_alias")
+        )
+        assert check_type(1, cyclic_alias) == 1
+
+        any_alias = typing_provider.TypeAliasType("AnyAlias", Annotated[Any, "meta"])
+        assert check_type(123, any_alias) == 123
 
     def test_type_alias_metadata(self, typing_provider, monkeypatch):
         if not hasattr(typing_provider, "TypeAliasType"):
@@ -2010,6 +2141,56 @@ class TestAnnotated:
         )
         check_type(1, Annotated[alias, "outer"])
         assert seen == [(alias, ("outer",)), (int, ("inner",))]
+
+        seen.clear()
+        check_type(1, Annotated["alias", "outer"])
+        assert seen == [(alias, ("outer",)), (int, ("inner",))]
+
+    def test_cyclic_annotated_type_alias(self, typing_provider):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        CyclicAnnotated = typing_provider.TypeAliasType(
+            "CyclicAnnotated", Annotated[ForwardRef("CyclicAnnotated"), "meta"]
+        )
+        assert check_type(1, CyclicAnnotated) == 1
+        assert check_type(1, Annotated[CyclicAnnotated, "outer"]) == 1
+
+        AliasA = typing_provider.TypeAliasType(
+            "AliasA", Annotated[ForwardRef("AliasB"), "a"]
+        )
+        AliasB = typing_provider.TypeAliasType(
+            "AliasB", Annotated[ForwardRef("AliasA"), "b"]
+        )
+        assert check_type(1, AliasA) == 1
+        assert check_type(1, AliasB) == 1
+        assert check_type(1, Annotated[AliasA, "outer"]) == 1
+
+    def test_type_alias_custom_metadata_checker(self, typing_provider, monkeypatch):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        alias = typing_provider.TypeAliasType("Alias", int)
+
+        def check_positive(value, origin_type, args, memo):
+            if not isinstance(value, int) or value <= 0:
+                raise TypeCheckError("is not positive")
+
+        def lookup(origin_type, args, extras):
+            if origin_type is alias and "positive" in extras:
+                return check_positive
+
+            return None
+
+        from typeguard import checker_lookup_functions
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [*checker_lookup_functions, lookup],
+        )
+        assert check_type(5, Annotated[alias, "positive"]) == 5
+        with pytest.raises(TypeCheckError, match="is not positive"):
+            check_type(-1, Annotated[alias, "positive"])
 
 
 class TestLiteralString:
