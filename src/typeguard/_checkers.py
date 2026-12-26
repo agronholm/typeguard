@@ -627,6 +627,10 @@ def check_class(
     if type(expected_class) in type_alias_types:
         expected_class = expected_class.__value__
 
+    # A NewType is not a class at run time, so check against its supertype
+    while expected_class.__class__ is NewType:
+        expected_class = expected_class.__supertype__
+
     if expected_class is Any:
         return
     elif expected_class is typing_extensions.Self:
