@@ -692,8 +692,8 @@ class TestUserDictAndMappingProxy:
 
 
 class TestTypedDictClass:
-    def test_valid(self):
-        class Base(TypedDict):
+    def test_valid(self, typing_provider: Any):
+        class Base(typing_provider.TypedDict):
             a: int
 
         class Child(Base):
@@ -704,19 +704,19 @@ class TestTypedDictClass:
         check_type(Base, Type[Union[Base, str]])
 
     @pytest.mark.parametrize("value", [int, dict])
-    def test_not_a_typeddict(self, value):
-        class Base(TypedDict):
+    def test_not_a_typeddict(self, typing_provider: Any, value):
+        class Base(typing_provider.TypedDict):
             a: int
 
         pytest.raises(TypeCheckError, check_type, value, Type[Base]).match(
             "is not a subclass of"
         )
 
-    def test_incompatible_typeddict(self):
-        class Base(TypedDict):
+    def test_incompatible_typeddict(self, typing_provider: Any):
+        class Base(typing_provider.TypedDict):
             a: int
 
-        class Other(TypedDict):
+        class Other(typing_provider.TypedDict):
             a: str
 
         pytest.raises(TypeCheckError, check_type, Other, Type[Base]).match(
