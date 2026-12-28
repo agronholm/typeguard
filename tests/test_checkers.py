@@ -1,14 +1,18 @@
 import collections.abc
 import re
 import sys
+import tempfile
 import types
 from contextlib import nullcontext
+from contextvars import copy_context
 from datetime import timedelta
 from functools import partial
 from io import BytesIO, StringIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile, SpooledTemporaryFile, TemporaryFile
 from typing import (
     IO,
+    TYPE_CHECKING,
     AbstractSet,
     Annotated,
     Any,
@@ -22,6 +26,7 @@ from typing import (
     ContextManager,
     Counter,
     DefaultDict,
+    Deque,
     Dict,
     ForwardRef,
     FrozenSet,
@@ -34,11 +39,16 @@ from typing import (
     Mapping,
     Match,
     MutableMapping,
+    MutableSequence,
+    MutableSet,
     NamedTuple,
+    NoReturn,
+    Optional,
     OrderedDict,
     ParamSpec,
     Pattern,
     Protocol,
+    Reversible,
     Sequence,
     Set,
     Sized,
@@ -50,21 +60,32 @@ from typing import (
     Union,
     ValuesView,
 )
+from unittest.mock import create_autospec
 
 import pytest
-from typing_extensions import LiteralString
+from typing_extensions import (
+    LiteralString,
+    Never,
+    ReadOnly,
+    Self,
+    TypeAliasType,
+    TypeVarTuple,
+    Unpack,
+)
 
 from typeguard import (
     CollectionCheckStrategy,
     ForwardRefPolicy,
+    TypeCheckConfiguration,
     TypeCheckError,
     TypeCheckMemo,
     TypeHintWarning,
     check_type,
     check_type_internal,
     suppress_type_checks,
+    typechecked,
 )
-from typeguard._checkers import _sentinel_types, is_typeddict
+from typeguard._checkers import _sentinel_types, checker_lookup_functions, is_typeddict
 from typeguard._utils import qualified_name
 
 from . import (
@@ -86,6 +107,7 @@ else:
     from typing_extensions import Any as SubclassableAny
 
 P = ParamSpec("P")
+Ts = TypeVarTuple("Ts")
 
 
 @pytest.mark.skipif(
@@ -482,6 +504,46 @@ class TestDict:
 
 
 class TestCounter:
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            Counter[str],
+            collections.Counter[str],
+            Counter[Any],
+            collections.Counter[Any],
+        ],
+    )
+    @pytest.mark.parametrize("count", ["wrong", 1.5, None])
+    def test_bad_count_type(self, annotation, count):
+        with pytest.raises(
+            TypeCheckError, match="value of key 'item'.*is not an instance of int"
+        ):
+            check_type(collections.Counter({"item": count}), annotation)
+
+    @pytest.mark.parametrize("annotation", [Counter[str], collections.Counter[str]])
+    @pytest.mark.parametrize("count", [-2, 0, 3])
+    def test_integer_count(self, annotation, count):
+        value = collections.Counter({"item": count})
+        assert check_type(value, annotation) is value
+
+    @pytest.mark.parametrize("annotation", [Counter, collections.Counter])
+    def test_unparametrized_counts(self, annotation):
+        value = collections.Counter({"item": "unchecked"})
+        assert check_type(value, annotation) is value
+
+    @pytest.mark.parametrize("annotation", [Counter[str], collections.Counter[str]])
+    def test_count_sampling(self, annotation):
+        value = collections.Counter({"first": 1, "second": "wrong"})
+        assert check_type(value, annotation) is value
+        with pytest.raises(
+            TypeCheckError, match="value of key 'second'.*is not an instance of int"
+        ):
+            check_type(
+                value,
+                annotation,
+                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+            )
+
     def test_bad_type(self):
         pytest.raises(TypeCheckError, check_type, {"aa": 1}, Counter[str]).match(
             "dict is not a Counter"
@@ -598,6 +660,53 @@ class TestMappingSubclasses:
                 check_type,
                 factory({"aa": 1, "bb": "x"}),
                 annotation[str, int],
+                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+            ).match("is not an instance of int")
+
+
+class TestUserDictAndMappingProxy:
+    @pytest.mark.parametrize(
+        ("annotation", "factory", "type_name"),
+        [
+            pytest.param(
+                collections.UserDict[str, int],
+                collections.UserDict,
+                "collections.UserDict",
+                id="userdict",
+            ),
+            pytest.param(
+                types.MappingProxyType[str, int],
+                types.MappingProxyType,
+                "mappingproxy",
+                id="mappingproxy",
+            ),
+        ],
+    )
+    class TestEach:
+        def test_valid(self, annotation, factory, type_name):
+            check_type(factory({"aa": 1}), annotation)
+
+        def test_bad_key_type(self, annotation, factory, type_name):
+            pytest.raises(
+                TypeCheckError, check_type, factory({1: 2}), annotation
+            ).match("is not an instance of str")
+
+        def test_bad_value_type(self, annotation, factory, type_name):
+            pytest.raises(
+                TypeCheckError, check_type, factory({"aa": "bb"}), annotation
+            ).match("is not an instance of int")
+
+        def test_plain_dict_is_rejected(self, annotation, factory, type_name):
+            pytest.raises(TypeCheckError, check_type, {"aa": 1}, annotation).match(
+                f"dict is not an instance of {type_name}"
+            )
+
+        def test_full_check_fail(self, annotation, factory, type_name):
+            pytest.raises(
+                TypeCheckError,
+                check_type,
+                factory({"aa": 1, "bb": "x"}),
+                annotation,
                 collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
             ).match("is not an instance of int")
 
@@ -775,6 +884,166 @@ class TestTypedDict:
         with pytest.raises(TypeCheckError, match=r'is missing required key\(s\): "a"'):
             check_type({"b": 2}, DummyDict)
 
+    def test_annotated_qualifiers_mixed_fields(self, typing_provider):
+        # Annotated wrapped around (or inside) Required/NotRequired/ReadOnly
+        # must still be stripped so the underlying type is checked and the
+        # required-ness is preserved (#625).
+        try:
+            Annotated = typing_provider.Annotated
+            ReadOnly = typing_provider.ReadOnly
+            Required = typing_provider.Required
+            NotRequired = typing_provider.NotRequired
+        except AttributeError:
+            pytest.skip(
+                f"'Annotated'/'ReadOnly'/'Required'/'NotRequired' not found in "
+                f"{typing_provider.__name__!r}"
+            )
+
+        class DummyDict(typing_provider.TypedDict):
+            a: Annotated[ReadOnly[int], 1]
+            b: Annotated[Required[int], 1]
+            c: Annotated[NotRequired[int], 1]
+            d: "Annotated[NotRequired[int], 1]"
+            e: Required[Annotated[int, 1]]
+            f: NotRequired[Annotated[int, 1]]
+
+        # a, b and e are required; c, d and f are optional.
+        check_type({"a": 1, "b": 2, "e": 5}, DummyDict)
+        check_type({"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6}, DummyDict)
+
+        # The underlying type is still checked through the Annotated wrapping.
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'a' of dict is not an instance of int"
+        ):
+            check_type({"a": "foo", "b": 2, "e": 5}, DummyDict)
+
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'c' of dict is not an instance of int"
+        ):
+            check_type({"a": 1, "b": 2, "c": "foo", "e": 5}, DummyDict)
+
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'd' of dict is not an instance of int"
+        ):
+            check_type({"a": 1, "b": 2, "d": "foo", "e": 5}, DummyDict)
+
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'e' of dict is not an instance of int"
+        ):
+            check_type({"a": 1, "b": 2, "e": "foo"}, DummyDict)
+
+        # Required-ness survives the unwrapping: missing required keys error,
+        # while omitting optional keys is fine.
+        with pytest.raises(TypeCheckError, match=r'is missing required key\(s\): "a"'):
+            check_type({"b": 2, "e": 5}, DummyDict)
+
+        with pytest.raises(TypeCheckError, match=r'is missing required key\(s\): "e"'):
+            check_type({"a": 1, "b": 2}, DummyDict)
+
+    def test_annotated_qualifiers_per_field_metadata(
+        self, typing_provider, monkeypatch
+    ):
+        # Unwrapping Annotated must not drop its metadata: plugins registered
+        # in checker_lookup_functions still see the extras, for plain
+        # Annotated fields as well as ones wrapping a qualifier.
+        try:
+            Annotated = typing_provider.Annotated
+            NotRequired = typing_provider.NotRequired
+        except AttributeError:
+            pytest.skip(
+                f"'Annotated'/'NotRequired' not found in {typing_provider.__name__!r}"
+            )
+
+        seen_extras = []
+
+        def lookup_func(origin_type, args, extras):
+            if origin_type is int and extras:
+                seen_extras.append(extras)
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup_func, *checker_lookup_functions],
+        )
+
+        class DummyDict(typing_provider.TypedDict):
+            x: Annotated[int, 1]
+            y: Annotated[NotRequired[Annotated[int, 2]], 3]
+
+        check_type({"x": 1, "y": 2}, DummyDict)
+        assert seen_extras == [(1,), (2, 3)]
+
+    def test_annotated_qualifiers(self, typing_provider):
+        try:
+            ReadOnly = typing_provider.ReadOnly
+            Required = typing_provider.Required
+            NotRequired = typing_provider.NotRequired
+        except AttributeError:
+            pytest.skip(
+                f"'ReadOnly'/'Required'/'NotRequired' not found in "
+                f"{typing_provider.__name__!r}"
+            )
+
+        class DummyDict(typing_provider.TypedDict, total=False):
+            a: Annotated[Required[int], "meta"]
+            b: Annotated[ReadOnly[Required[int]], "meta"]
+            c: Annotated[NotRequired[int], "meta"]
+            d: "Annotated[NotRequired[int], 'meta']"
+            e: Required[Annotated[ReadOnly[int], "meta"]]
+
+        check_type({"a": 1, "b": 2, "e": 5}, DummyDict)
+        check_type({"a": 1, "b": 2, "c": 3, "d": 4, "e": 5}, DummyDict)
+        for key in "abcde":
+            value = {"a": 1, "b": 2, "e": 5, key: "foo"}
+            with pytest.raises(
+                TypeCheckError,
+                match=rf"value of key '{key}' of dict is not an instance of int",
+            ):
+                check_type(value, DummyDict)
+
+        with pytest.raises(TypeCheckError, match=r'is missing required key\(s\): "a"'):
+            check_type({"b": 2, "e": 5}, DummyDict)
+
+    def test_annotated_qualifiers_nested_forwardref_and_any(self, typing_provider):
+        try:
+            NotRequired = typing_provider.NotRequired
+        except AttributeError:
+            pytest.skip(f"'NotRequired' not found in {typing_provider.__name__!r}")
+
+        class DummyDict(typing_provider.TypedDict):
+            a: Annotated[NotRequired["int"], "meta"]
+            b: Annotated[NotRequired[Any], "meta"]
+
+        check_type({"a": 1, "b": "foo"}, DummyDict)
+        check_type({}, DummyDict)
+        with pytest.raises(
+            TypeCheckError,
+            match=r"value of key 'a' of dict is not an instance of int",
+        ):
+            check_type({"a": "foo"}, DummyDict)
+
+    def test_annotated_qualifiers_keep_metadata(self, typing_provider, monkeypatch):
+        try:
+            NotRequired = typing_provider.NotRequired
+        except AttributeError:
+            pytest.skip(f"'NotRequired' not found in {typing_provider.__name__!r}")
+
+        seen_extras = []
+
+        def lookup_func(origin_type, args, extras):
+            if origin_type is int and extras:
+                seen_extras.append(extras)
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup_func, *checker_lookup_functions],
+        )
+
+        class DummyDict(typing_provider.TypedDict):
+            x: Annotated[NotRequired[Annotated[int, "inner"]], "outer"]
+
+        check_type({"x": 1}, DummyDict)
+        assert seen_extras == [("inner", "outer")]
+
     def test_required_pass(self, typing_provider):
         try:
             Required = typing_provider.Required
@@ -868,6 +1137,65 @@ class TestTypedDict:
 
         check_type({"x": 6, "y": 7, "z": "foo"}, DummyDict)
 
+    @pytest.mark.parametrize(
+        "extra_type",
+        [
+            pytest.param(ReadOnly[int], id="plain"),
+            pytest.param(Annotated[ReadOnly[int], "outer"], id="annotated"),
+            pytest.param(
+                Annotated[ReadOnly[Annotated["int", "inner"]], "outer"],
+                id="nested-annotations-and-forward-ref",
+            ),
+        ],
+    )
+    def test_readonly_extra_items(self, extra_type):
+        from typing_extensions import TypedDict
+
+        class DummyDict(TypedDict, extra_items=extra_type):
+            x: int
+
+        check_type({"x": 6, "y": 7}, DummyDict)
+        with pytest.raises(
+            TypeCheckError,
+            match=r"value of key 'y' of dict is not an instance of int",
+        ):
+            check_type({"x": 6, "y": "wrong"}, DummyDict)
+
+    def test_readonly_extra_items_preserve_metadata(self, monkeypatch):
+        from typing_extensions import TypedDict
+
+        class DummyDict(
+            TypedDict,
+            extra_items=Annotated[ReadOnly[Annotated["int", "inner"]], "outer"],
+        ):
+            pass
+
+        seen_extras = []
+
+        def lookup(origin_type, args, extras):
+            if origin_type is int:
+                seen_extras.append(extras)
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup, *checker_lookup_functions],
+        )
+        check_type({"y": 7}, DummyDict)
+        assert seen_extras == [("inner", "outer")]
+
+    def test_readonly_extra_items_forward_ref_policy(self):
+        from typing_extensions import TypedDict
+
+        class DummyDict(
+            TypedDict,
+            extra_items=Annotated[ReadOnly[ForwardRef("MissingExtraType")], "meta"],
+        ):
+            pass
+
+        check_type({"y": 7}, DummyDict, forward_ref_policy=ForwardRefPolicy.IGNORE)
+        with pytest.raises(NameError, match="MissingExtraType"):
+            check_type({"y": 7}, DummyDict, forward_ref_policy=ForwardRefPolicy.ERROR)
+
     def test_extra_items_bad_type(self, typing_provider):
         try:
 
@@ -886,6 +1214,74 @@ class TestTypedDict:
             match=r"value of key 'z' of dict did not match any element in the union",
         ):
             check_type({"x": 6, "y": 7, "z": None}, DummyDict)
+
+    @pytest.mark.parametrize(
+        "make_extra_type",
+        [
+            pytest.param(lambda ro: ro[int], id="readonly"),
+            pytest.param(lambda ro: Annotated[ro[int], "meta"], id="annotated"),
+            pytest.param(lambda ro: ro[Annotated[int, "meta"]], id="annotated_inner"),
+            pytest.param(lambda ro: ro["int"], id="forwardref"),
+            pytest.param(lambda ro: "ReadOnly[int]", id="string"),
+        ],
+    )
+    def test_extra_items_qualifiers(self, typing_provider, make_extra_type):
+        try:
+            ReadOnly = typing_provider.ReadOnly
+        except AttributeError:
+            pytest.skip(f"'ReadOnly' not found in {typing_provider.__name__!r}")
+
+        extra_type = make_extra_type(ReadOnly)
+        try:
+
+            class DummyDict(typing_provider.TypedDict, extra_items=extra_type):
+                x: int
+        except TypeError as exc:
+            if "unexpected keyword argument 'extra_items'" in str(exc):
+                pytest.skip(
+                    f"typing provider {typing_provider!r} does not support extra_items in TypedDict"
+                )
+            else:
+                raise
+
+        check_type({"x": 6, "y": 7}, DummyDict)
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'y' of dict is not an instance of int"
+        ):
+            check_type({"x": 6, "y": "foo"}, DummyDict)
+
+    def test_extra_items_qualifiers_keep_metadata(self, typing_provider, monkeypatch):
+        try:
+            ReadOnly = typing_provider.ReadOnly
+        except AttributeError:
+            pytest.skip(f"'ReadOnly' not found in {typing_provider.__name__!r}")
+
+        seen_extras = []
+
+        def lookup_func(origin_type, args, extras):
+            if origin_type is int and extras:
+                seen_extras.append(extras)
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup_func, *checker_lookup_functions],
+        )
+
+        extra_type = Annotated[ReadOnly[Annotated[int, "inner"]], "outer"]
+        try:
+
+            class DummyDict(typing_provider.TypedDict, extra_items=extra_type):
+                pass
+        except TypeError as exc:
+            if "unexpected keyword argument 'extra_items'" in str(exc):
+                pytest.skip(
+                    f"typing provider {typing_provider!r} does not support extra_items in TypedDict"
+                )
+            else:
+                raise
+
+        check_type({"y": 1}, DummyDict)
+        assert seen_extras == [("inner", "outer")]
 
 
 class TestList:
@@ -1001,6 +1397,61 @@ class TestItemsView:
             ItemsView[str, int],
             collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
         ).match("dict_items is not an instance of int")
+
+
+class TestCollectionAndReversible:
+    @pytest.mark.parametrize(
+        ("annotation", "message"),
+        [
+            pytest.param(Collection, "collections.abc.Collection", id="collection"),
+            pytest.param(Reversible, "collections.abc.Reversible", id="reversible"),
+        ],
+    )
+    class TestEach:
+        def test_bad_type(self, annotation, message):
+            pytest.raises(TypeCheckError, check_type, 5, annotation[int]).match(
+                f"int is not an instance of {message}"
+            )
+
+        @pytest.mark.parametrize(
+            "value",
+            [
+                pytest.param([1, 2], id="list"),
+                pytest.param((1, 2), id="tuple"),
+                pytest.param({1: "a"}, id="dict"),
+                pytest.param(range(3), id="range"),
+            ],
+        )
+        def test_valid(self, annotation, message, value):
+            check_type(value, annotation[int])
+
+        def test_unparametrized(self, annotation, message):
+            check_type([1, "a"], annotation)
+
+        def test_empty(self, annotation, message):
+            check_type([], annotation[int])
+
+        def test_first_check_fail(self, annotation, message):
+            pytest.raises(TypeCheckError, check_type, ["bb"], annotation[int]).match(
+                "list is not an instance of int"
+            )
+
+        def test_full_check_fail(self, annotation, message):
+            pytest.raises(
+                TypeCheckError,
+                check_type,
+                [1, 2, "bb"],
+                annotation[int],
+                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+            ).match("list is not an instance of int")
+
+    def test_set_is_not_reversible(self):
+        pytest.raises(TypeCheckError, check_type, {1, 2}, Reversible[int]).match(
+            "set is not an instance of collections.abc.Reversible"
+        )
+
+    def test_set_is_a_collection(self):
+        check_type({1, 2}, Collection[int])
 
 
 class TestSequence:
@@ -1146,6 +1597,86 @@ class TestFrozenSet:
         )
 
 
+class TestDeque:
+    def test_bad_type(self):
+        pytest.raises(TypeCheckError, check_type, 5, Deque[int]).match(
+            "int is not a deque"
+        )
+
+    def test_valid(self):
+        check_type(collections.deque([1, 2]), Deque[int])
+
+    def test_first_check_empty(self):
+        check_type(collections.deque(), Deque[int])
+
+    def test_first_check_fail(self):
+        pytest.raises(
+            TypeCheckError, check_type, collections.deque(["bb"]), Deque[int]
+        ).match("item 0 of collections.deque is not an instance of int")
+
+    def test_full_check_fail(self):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            collections.deque([1, 2, "bb"]),
+            Deque[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        ).match("item 2 of collections.deque is not an instance of int")
+
+    def test_list_against_deque(self):
+        pytest.raises(TypeCheckError, check_type, [1, 2], Deque[int]).match(
+            "list is not a deque"
+        )
+
+
+class TestMutableSequence:
+    def test_bad_type(self):
+        pytest.raises(TypeCheckError, check_type, 5, MutableSequence[int]).match(
+            "int is not a mutable sequence"
+        )
+
+    def test_valid(self):
+        check_type([1, 2], MutableSequence[int])
+
+    def test_full_check_fail(self):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            [1, 2, "bb"],
+            MutableSequence[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        ).match("item 2 of list is not an instance of int")
+
+    def test_tuple_against_mutable_sequence(self):
+        pytest.raises(TypeCheckError, check_type, (1, 2), MutableSequence[int]).match(
+            "tuple is not a mutable sequence"
+        )
+
+
+class TestMutableSet:
+    def test_bad_type(self):
+        pytest.raises(TypeCheckError, check_type, 5, MutableSet[int]).match(
+            "int is not a mutable set"
+        )
+
+    def test_valid(self):
+        check_type({1, 2}, MutableSet[int])
+
+    def test_full_check_fail(self):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            {1, 2, "bb"},
+            MutableSet[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        ).match("set is not an instance of int")
+
+    def test_frozenset_against_mutable_set(self):
+        pytest.raises(
+            TypeCheckError, check_type, frozenset({1, 2}), MutableSet[int]
+        ).match("frozenset is not a mutable set")
+
+
 @pytest.mark.parametrize(
     "annotated_type",
     [
@@ -1210,8 +1741,229 @@ class TestTuple:
             "tuple is not an empty tuple"
         )
 
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param((1, 2.5), id="empty"),
+            pytest.param((1, "a", "b", 2.5), id="nonempty"),
+        ],
+    )
+    def test_unpacked_variadic(self, annotated_type: Any, value: tuple):
+        check_type(
+            value,
+            annotated_type[int, Unpack[annotated_type[str, ...]], float],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        )
+
+    def test_unpacked_variadic_too_few_elements(self, annotated_type: Any):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            (1,),
+            annotated_type[int, Unpack[annotated_type[str, ...]], float],
+        ).match(r"tuple has too few elements \(expected at least 2, got 1 instead\)")
+
+    def test_unpacked_variadic_bad_element(self, annotated_type: Any):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            (1, "a", 2, 2.5),
+            annotated_type[int, Unpack[annotated_type[str, ...]], float],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        ).match("item 2 of tuple is not an instance of str")
+
+    def test_unpacked_variadic_bad_trailing_element(self, annotated_type: Any):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            (1, "a", "b"),
+            annotated_type[int, Unpack[annotated_type[str, ...]], float],
+        ).match("item 2 of tuple is neither float or int")
+
+    def test_unpacked_fixed(self, annotated_type: Any):
+        check_type((1, "a", 2), annotated_type[int, Unpack[annotated_type[str, int]]])
+
+    def test_unpacked_fixed_wrong_number_of_elements(self, annotated_type: Any):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            (1, "a"),
+            annotated_type[int, Unpack[annotated_type[str, int]]],
+        ).match(r"tuple has wrong number of elements \(expected 3, got 2 instead\)")
+
+    def test_unpacked_empty(self, annotated_type: Any):
+        annotation = annotated_type[int, Unpack[annotated_type[()]]]
+        check_type((1,), annotation)
+        pytest.raises(TypeCheckError, check_type, (1, ()), annotation).match(
+            r"tuple has wrong number of elements \(expected 1, got 2 instead\)"
+        )
+
+    def test_unpacked_annotated(self, annotated_type: Any):
+        annotation = annotated_type[Unpack[Annotated[annotated_type[int, str], "meta"]]]
+        check_type((1, "ok"), annotation)
+        pytest.raises(TypeCheckError, check_type, ("bad", "ok"), annotation).match(
+            "item 0 of tuple is not an instance of int"
+        )
+
+    def test_unpacked_type_alias(self, annotated_type: Any):
+        Pair = TypeAliasType("Pair", annotated_type[int, str])
+        check_type((1, "a"), annotated_type[Unpack[Pair]])
+        pytest.raises(
+            TypeCheckError, check_type, (1,), annotated_type[Unpack[Pair]]
+        ).match(r"tuple has wrong number of elements \(expected 2, got 1 instead\)")
+
+    def test_unpacked_typevartuple(self, annotated_type: Any):
+        check_type((1, "a", 2.5), annotated_type[int, Unpack[Ts]])
+
+    def test_unpacked_typevartuple_too_few_elements(self, annotated_type: Any):
+        pytest.raises(
+            TypeCheckError, check_type, (), annotated_type[int, Unpack[Ts]]
+        ).match(r"tuple has too few elements \(expected at least 1, got 0 instead\)")
+
+    @pytest.mark.skipif(
+        sys.version_info < (3, 11), reason="Unpacking syntax requires Python 3.11+"
+    )
+    def test_unpacked_star_syntax(self, annotated_type: Any):
+        name = annotated_type.__name__
+        annotation = ForwardRef(f"{name}[int, *{name}[str, ...]]")
+        check_type((1, "a", "b"), annotation)
+        with pytest.raises(TypeCheckError, match="item 1 of tuple is not an instance"):
+            check_type((1, 2), annotation)
+
+        annotation = ForwardRef(f"{name}[int, *Ts]")
+        check_type((1, "a", 2.5), annotation)
+        with pytest.raises(TypeCheckError, match="item 0 of tuple is not an instance"):
+            check_type(("a",), annotation)
+
 
 class TestNamedTuple:
+    @pytest.mark.parametrize("kind", ["mixin", "inherited"])
+    def test_plain_tuple_subclass_inherited_annotations(self, kind):
+        class Tagged:
+            tag: str
+
+        class WithMixin(tuple, Tagged):
+            pass
+
+        class AnnotatedTuple(tuple):
+            note: str
+
+        class InheritedTuple(AnnotatedTuple):
+            pass
+
+        annotation = WithMixin if kind == "mixin" else InheritedTuple
+        value = annotation((1, 2))
+        assert check_type(value, annotation) is value
+        with pytest.raises(TypeCheckError, match="is not a named tuple of type"):
+            check_type((1, 2), annotation)
+
+    @pytest.mark.skipif(sys.version_info < (3, 14), reason="deferred annotations")
+    def test_ignored_mixin_annotations_not_evaluated(self):
+        if TYPE_CHECKING:
+            # The regression requires an annotation unavailable at runtime.
+            from decimal import Decimal  # noqa: TC004
+
+        class Priced:
+            price: Decimal
+
+        class Record(NamedTuple):
+            value: int
+
+        class Item(Record, Priced):
+            pass
+
+        value = Item(1)
+        assert check_type(value, Item) is value
+        with pytest.raises(
+            TypeCheckError, match="attribute 'value'.*is not an instance of int"
+        ):
+            check_type(Item("wrong"), Item)
+
+    @pytest.mark.parametrize("annotation", [str, ClassVar[str]])
+    @pytest.mark.parametrize("empty", [False, True])
+    def test_inherited_nonfield_annotations(self, annotation, empty):
+        class Mixin:
+            tag: annotation
+
+        class Record(NamedTuple):
+            value: int
+
+        class EmptyRecord(NamedTuple):
+            pass
+
+        base = EmptyRecord if empty else Record
+
+        class ChildRecord(base, Mixin):
+            pass
+
+        value = ChildRecord() if empty else ChildRecord(1)
+        assert check_type(value, ChildRecord) is value
+        if not empty:
+            with pytest.raises(
+                TypeCheckError, match="attribute 'value'.*is not an instance of int"
+            ):
+                check_type(ChildRecord("wrong"), ChildRecord)
+
+    @pytest.mark.parametrize("depth", [1, 2])
+    def test_inherited_field_type(self, depth):
+        class EmployeeChild(Employee):
+            pass
+
+        class EmployeeGrandchild(EmployeeChild):
+            pass
+
+        annotation = EmployeeChild if depth == 1 else EmployeeGrandchild
+        value = annotation(2, 1)
+        with pytest.raises(
+            TypeCheckError, match="attribute 'name'.*is not an instance of str"
+        ):
+            check_type(value, annotation)
+
+    def test_inherited_valid(self):
+        class EmployeeChild(Employee):
+            pass
+
+        value = EmployeeChild("bob", 1)
+        assert check_type(value, EmployeeChild) is value
+        assert EmployeeChild.__annotations__ == {}
+
+    def test_inherited_nominal_type(self):
+        class EmployeeChild(Employee):
+            pass
+
+        with pytest.raises(TypeCheckError, match="is not a named tuple of type"):
+            check_type(Employee("bob", 1), EmployeeChild)
+
+    @pytest.mark.parametrize("depth", [1, 2])
+    def test_reannotated_field_keeps_inherited_checks(self, depth):
+        class EmployeeChild(Employee):
+            id: str
+
+        class EmployeeGrandchild(EmployeeChild):
+            pass
+
+        annotation = EmployeeChild if depth == 1 else EmployeeGrandchild
+        with pytest.raises(
+            TypeCheckError, match="attribute 'name'.*is not an instance of str"
+        ):
+            check_type(annotation(2, "employee-id"), annotation)
+
+    def test_nearest_field_annotation_wins(self):
+        class EmployeeChild(Employee):
+            id: str
+
+        class EmployeeGrandchild(EmployeeChild):
+            pass
+
+        value = EmployeeGrandchild("bob", "employee-id")
+        assert check_type(value, EmployeeGrandchild) is value
+        assert EmployeeChild.__annotations__ == {"id": str}
+        assert EmployeeGrandchild.__annotations__ == {}
+        with pytest.raises(
+            TypeCheckError, match="attribute 'id'.*is not an instance of str"
+        ):
+            check_type(EmployeeGrandchild("bob", 1), EmployeeGrandchild)
+
     def test_empty_valid(self):
         class Empty(NamedTuple):
             pass
@@ -1402,6 +2154,92 @@ class TestNewType:
         )
 
 
+class TestTypeAliasType:
+    K = TypeVar("K")
+    V = TypeVar("V")
+    Boxed = TypeAliasType("Boxed", List[V], type_params=(V,))
+    Swapped = TypeAliasType("Swapped", Dict[V, K], type_params=(K, V))
+    Ts = TypeVarTuple("Ts")
+    Variadic = TypeAliasType("Variadic", Tuple[Unpack[Ts]], type_params=(Ts,))
+
+    def test_parametrized_valid(self):
+        check_type([1], self.Boxed[int])
+
+    def test_parametrized_bad_value(self):
+        pytest.raises(TypeCheckError, check_type, ["a"], self.Boxed[int]).match(
+            r"item 0 of list is not an instance of int"
+        )
+
+    def test_parametrized_nested_bad_value(self):
+        pytest.raises(
+            TypeCheckError, check_type, {"k": ["a"]}, Dict[str, self.Boxed[int]]
+        ).match(r"item 0 of value of key 'k' of dict is not an instance of int")
+
+    def test_parametrized_param_order(self):
+        check_type({"a": 1}, self.Swapped[int, str])
+        pytest.raises(
+            TypeCheckError, check_type, {1: "a"}, self.Swapped[int, str]
+        ).match(r"key 1 of dict is not an instance of str")
+
+    def test_parametrized_variadic(self):
+        check_type((1, "a"), self.Variadic[int, str])
+        pytest.raises(
+            TypeCheckError, check_type, (1, 2), self.Variadic[int, str]
+        ).match(r"item 1 of tuple is not an instance of str")
+
+    def test_identity_alias_rejects_wrong_type(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        check_type(1, Identity[int])
+        pytest.raises(TypeCheckError, check_type, "bad", Identity[int]).match(
+            r"is not an instance of int"
+        )
+
+    def test_nested_alias_rejects_wrong_item(self):
+        Outer = TypeAliasType("Outer", self.Boxed[self.V], type_params=(self.V,))
+        check_type([1], Outer[int])
+        pytest.raises(TypeCheckError, check_type, ["bad"], Outer[int]).match(
+            r"item 0 of list is not an instance of int"
+        )
+
+    def test_paramspec_alias_accepts_matching_callable(self):
+        P = ParamSpec("P")
+        Fn = TypeAliasType("Fn", Callable[P, int], type_params=(P,))
+
+        def good_fn(x: int) -> int:
+            return x
+
+        check_type(good_fn, Fn[[int]])
+
+    def test_paramspec_alias_checks_callable_arity(self):
+        P = ParamSpec("P")
+        Fn = TypeAliasType("Fn", Callable[P, int], type_params=(P,))
+
+        def extra(x: int, y: int) -> int:
+            return x
+
+        pytest.raises(TypeCheckError, check_type, extra, Fn[[int]]).match(
+            "too many mandatory positional arguments"
+        )
+
+    def test_annotated_parametrized_alias_rejects_bad_item(self):
+        check_type([1], Annotated[self.Boxed[int], "m"])
+        pytest.raises(
+            TypeCheckError, check_type, ["x"], Annotated[self.Boxed[int], "m"]
+        ).match(r"item 0 of list is not an instance of int")
+
+    def test_annotated_identity_and_nested_alias(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        Outer = TypeAliasType("Outer", self.Boxed[self.V], type_params=(self.V,))
+        check_type(1, Annotated[Identity[int], "m"])
+        pytest.raises(
+            TypeCheckError, check_type, "bad", Annotated[Identity[int], "m"]
+        ).match(r"is not an instance of int")
+        check_type([1], Annotated[Outer[int], "m"])
+        pytest.raises(
+            TypeCheckError, check_type, ["bad"], Annotated[Outer[int], "m"]
+        ).match(r"item 0 of list is not an instance of int")
+
+
 class TestType:
     @pytest.mark.parametrize("annotation", [pytest.param(Type), pytest.param(type)])
     def test_unparametrized(self, annotation: Any):
@@ -1426,6 +2264,51 @@ class TestType:
 
     def test_parametrized_value(self):
         check_type(list[str], type[list[str]])
+
+    @pytest.mark.parametrize("annotation", [Type[None], type[None]])
+    def test_none(self, annotation):
+        check_type(type(None), annotation)
+
+    @pytest.mark.parametrize("annotation", [Type[None], type[None]])
+    def test_none_fail(self, annotation):
+        pytest.raises(TypeCheckError, check_type, int, annotation).match(
+            "class int is not a subclass of NoneType"
+        )
+
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            pytest.param(Type[Annotated[Parent, "meta"]], id="Type"),
+            pytest.param(type[Annotated[Parent, "meta"]], id="type"),
+        ],
+    )
+    def test_annotated(self, annotation):
+        check_type(Child, annotation)
+
+    def test_annotated_fail(self):
+        pytest.raises(
+            TypeCheckError, check_type, int, type[Annotated[str, "meta"]]
+        ).match("class int is not a subclass of str")
+
+    def test_annotated_union(self):
+        check_type(int, type[Annotated[Union[int, str], "meta"]])
+
+    @pytest.mark.parametrize(
+        "alias_value",
+        [
+            pytest.param(Parent, id="plain"),
+            pytest.param(Annotated[Parent, "inner"], id="annotated"),
+        ],
+    )
+    def test_annotated_type_alias(self, typing_provider, alias_value):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        alias = typing_provider.TypeAliasType("Alias", alias_value)
+        for annotation in (type[alias], type[Annotated[alias, "outer"]]):
+            check_type(Child, annotation)
+            with pytest.raises(TypeCheckError, match="is not a subclass of"):
+                check_type(int, annotation)
 
     @pytest.mark.parametrize(
         "value", [pytest.param(str, id="str"), pytest.param(int, id="int")]
@@ -1469,6 +2352,46 @@ class TestType:
 
 
 class TestIO:
+    @pytest.mark.parametrize("factory", [NamedTemporaryFile, TemporaryFile])
+    @pytest.mark.parametrize(
+        "mode, annotation",
+        [
+            ("w+", IO),
+            ("w+", IO[str]),
+            ("w+", TextIO),
+            ("w+b", IO),
+            ("w+b", IO[bytes]),
+            ("w+b", BinaryIO),
+        ],
+    )
+    def test_tempfile_valid(self, factory, mode, annotation):
+        with factory(mode) as f:
+            check_type(f, annotation)
+
+    @pytest.mark.parametrize("max_size", [0, 1], ids=["in_memory", "rolled_over"])
+    @pytest.mark.parametrize(
+        "mode, annotation",
+        [
+            ("w+", IO),
+            ("w+", IO[str]),
+            ("w+", TextIO),
+            ("w+b", IO),
+            ("w+b", IO[bytes]),
+            ("w+b", BinaryIO),
+        ],
+    )
+    def test_spooled_tempfile_valid(self, max_size, mode, annotation):
+        with SpooledTemporaryFile(max_size=max_size, mode=mode) as f:
+            f.write(b"ab" if "b" in mode else "ab")
+            check_type(f, annotation)
+
+    @pytest.mark.parametrize("factory", [NamedTemporaryFile, SpooledTemporaryFile])
+    def test_tempfile_fail(self, factory):
+        with factory(mode="w+") as f:
+            pytest.raises(TypeCheckError, check_type, f, IO[bytes]).match(
+                "is not a binary I/O object"
+            )
+
     @pytest.mark.parametrize(
         "annotation",
         [
@@ -1729,6 +2652,383 @@ class TestProtocol:
 
         check_type(Present, type[MyProtocol])
 
+    @pytest.mark.parametrize("instantiate", [True, False], ids=["instance", "class"])
+    def test_classvar_value_valid(
+        self, typing_provider: Any, instantiate: bool
+    ) -> None:
+        class MyProtocol(typing_provider.Protocol):
+            bar: typing_provider.ClassVar[int]
+
+        class Present:
+            bar = 3
+
+        subject = Present() if instantiate else Present
+        annotation = MyProtocol if instantiate else type[MyProtocol]
+        assert check_type(subject, annotation) is subject
+
+    @pytest.mark.parametrize("instantiate", [True, False], ids=["instance", "class"])
+    @pytest.mark.parametrize("value", ["wrong", None])
+    def test_classvar_value_invalid(
+        self, typing_provider: Any, instantiate: bool, value: Any
+    ) -> None:
+        class MyProtocol(typing_provider.Protocol):
+            bar: typing_provider.ClassVar[int]
+
+        class Present:
+            bar = value
+
+        subject = Present() if instantiate else Present
+        annotation = MyProtocol if instantiate else type[MyProtocol]
+        with pytest.raises(
+            TypeCheckError,
+            match="because its 'bar' attribute is not an instance of int",
+        ):
+            check_type(subject, annotation)
+
+    @pytest.mark.parametrize("instantiate", [True, False], ids=["instance", "class"])
+    def test_classvar_value_missing(
+        self, typing_provider: Any, instantiate: bool
+    ) -> None:
+        class MyProtocol(typing_provider.Protocol):
+            bar: typing_provider.ClassVar[int]
+
+        class Missing:
+            pass
+
+        subject = Missing() if instantiate else Missing
+        annotation = MyProtocol if instantiate else type[MyProtocol]
+        with pytest.raises(TypeCheckError, match="has no attribute named 'bar'"):
+            check_type(subject, annotation)
+
+    @pytest.mark.parametrize(
+        "member_annotation, member_kind",
+        [
+            pytest.param(Self, "instance", id="self"),
+            pytest.param(type[Self], "class", id="type-self"),
+            pytest.param(Self | None, "instance", id="optional-self"),
+            pytest.param(Self | None, "none", id="optional-none"),
+            pytest.param(list[Self], "list", id="list-self"),
+            pytest.param(int, "int", id="int"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "context", ["instance", "class", "method-instance", "method-class"]
+    )
+    @pytest.mark.parametrize("valid", [True, False], ids=["valid", "invalid"])
+    def test_classvar_context(
+        self,
+        typing_provider: Any,
+        member_annotation: Any,
+        member_kind: str,
+        context: str,
+        valid: bool,
+    ) -> None:
+        class MyProtocol(typing_provider.Protocol):
+            bar: typing_provider.ClassVar[member_annotation]
+
+        class Present:
+            pass
+
+        values = {
+            "instance": Present(),
+            "class": Present,
+            "none": None,
+            "list": [Present()],
+            "int": 3,
+        }
+        # Keep the container valid so list[Self] must check its element.
+        if valid:
+            Present.bar = values[member_kind]
+        else:
+            Present.bar = ["wrong"] if member_kind == "list" else "wrong"
+
+        with (
+            nullcontext()
+            if valid
+            else pytest.raises(TypeCheckError, match="because its 'bar' attribute")
+        ):
+            if context == "instance":
+                subject = Present()
+                assert check_type(subject, MyProtocol) is subject
+            elif context == "class":
+                assert check_type(Present, type[MyProtocol]) is Present
+            else:
+
+                class Consumer:
+                    @typechecked
+                    def consume(self, item: MyProtocol, other: Self) -> Self:
+                        # Keep the local protocol in the function's closure.
+                        assert MyProtocol
+                        return other
+
+                    @typechecked
+                    def consume_class(
+                        self, item: type[MyProtocol], other: Self
+                    ) -> Self:
+                        assert MyProtocol
+                        return other
+
+                consumer = Consumer()
+                # The later Self argument and return must retain Consumer's context.
+                if context == "method-instance":
+                    assert consumer.consume(Present(), consumer) is consumer
+                else:
+                    assert consumer.consume_class(Present, consumer) is consumer
+
+    @pytest.mark.parametrize(
+        "nested", [False, True], ids=["one-boundary", "two-boundaries"]
+    )
+    @pytest.mark.parametrize(
+        "context", ["instance", "class", "method-instance", "method-class"]
+    )
+    @pytest.mark.parametrize("inner_value", ["node", "none", "registry", "wrong"])
+    def test_classvar_nested_protocol_self(
+        self, typing_provider: Any, nested: bool, context: str, inner_value: str
+    ) -> None:
+        class Link(typing_provider.Protocol):
+            next: Self | None
+
+        class Node:
+            next: Any
+
+        class BranchProtocol(typing_provider.Protocol):
+            link: Link
+
+        class Branch:
+            link = Node()
+
+        root_annotation = BranchProtocol if nested else Link
+
+        class RegistryProtocol(typing_provider.Protocol):
+            root: typing_provider.ClassVar[root_annotation]
+            z_owner: typing_provider.ClassVar[type[Self]]
+
+        class Registry:
+            root = Branch() if nested else Branch.link
+
+        Registry.z_owner = Registry
+        Branch.link.next = {
+            "node": Node(),
+            "none": None,
+            # The outer implementation must not satisfy the inner protocol's Self.
+            "registry": Registry(),
+            "wrong": "wrong",
+        }[inner_value]
+
+        with (
+            nullcontext()
+            if inner_value in ("node", "none")
+            else pytest.raises(
+                TypeCheckError,
+                match="because its 'next' attribute did not match any element",
+            )
+        ):
+            if context == "instance":
+                subject = Registry()
+                assert check_type(subject, RegistryProtocol) is subject
+            elif context == "class":
+                assert check_type(Registry, type[RegistryProtocol]) is Registry
+            else:
+
+                class Consumer:
+                    @typechecked
+                    def consume(self, item: RegistryProtocol, other: Self) -> Self:
+                        assert RegistryProtocol
+                        return other
+
+                    @typechecked
+                    def consume_class(
+                        self, item: type[RegistryProtocol], other: Self
+                    ) -> Self:
+                        assert RegistryProtocol
+                        return other
+
+                consumer = Consumer()
+                if context == "method-instance":
+                    assert consumer.consume(Registry(), consumer) is consumer
+                else:
+                    assert consumer.consume_class(Registry, consumer) is consumer
+
+    @pytest.mark.parametrize("instantiate", [True, False], ids=["instance", "class"])
+    @pytest.mark.parametrize("cyclic", [False, True], ids=["finite", "cyclic"])
+    def test_classvar_recursive_protocol(
+        self, typing_provider: Any, instantiate: bool, cyclic: bool
+    ) -> None:
+        class RecursiveProtocol(typing_provider.Protocol):
+            default: typing_provider.ClassVar[Any]
+            z_count: typing_provider.ClassVar[int]
+
+        # Bind the local protocol after its definition to avoid a global forward ref.
+        RecursiveProtocol.__annotations__["default"] = typing_provider.ClassVar[
+            RecursiveProtocol | None
+        ]
+
+        class Leaf:
+            default = None
+            z_count = 1
+
+        class Present:
+            default = None
+            z_count = 1
+
+        Present.default = Present() if cyclic else Leaf()
+        subject = Present() if instantiate else Present
+        annotation = RecursiveProtocol if instantiate else type[RecursiveProtocol]
+        assert check_type(subject, annotation) is subject
+
+        # An active cycle must not bypass later fields, and completed checks must
+        # not leave either successful or failed pairs cached for the next call.
+        Present.z_count = "wrong"
+        for _ in range(2):
+            with pytest.raises(TypeCheckError, match="'z_count' attribute"):
+                check_type(subject, annotation)
+
+        Present.z_count = 1
+        assert check_type(subject, annotation) is subject
+        if not cyclic:
+            # A different object checked against the same protocol still needs
+            # validation even while the outer object/protocol pair is active.
+            Leaf.z_count = "wrong"
+            with pytest.raises(TypeCheckError, match="'z_count' attribute"):
+                check_type(subject, annotation)
+
+    @pytest.mark.parametrize("instantiate", [True, False], ids=["instance", "class"])
+    def test_classvar_recursive_nested_self_memo(
+        self, typing_provider: Any, instantiate: bool
+    ) -> None:
+        class Link(typing_provider.Protocol):
+            parent: Any
+            z_next: list[Self]
+
+        class RegistryProtocol(typing_provider.Protocol):
+            root: typing_provider.ClassVar[Link]
+            z_owner: typing_provider.ClassVar[type[Self]]
+
+        Link.__annotations__["parent"] = RegistryProtocol
+
+        class Node:
+            pass
+
+        class Registry:
+            root = Node()
+
+        class Consumer:
+            pass
+
+        subject = Registry() if instantiate else Registry
+        annotation = RegistryProtocol if instantiate else type[RegistryProtocol]
+        Registry.root.parent = subject
+        Registry.root.z_next = [Node(), Node()]
+        Registry.z_owner = Registry
+        globals_dict, locals_dict = globals(), locals()
+        config = TypeCheckConfiguration(
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS
+        )
+        memo = TypeCheckMemo(
+            globals_dict, locals_dict, self_type=Consumer, config=config
+        )
+        try:
+            check_type_internal(subject, annotation, memo)
+            Registry.root.z_next[1] = Registry()
+            with pytest.raises(TypeCheckError, match="'z_next' attribute item 1"):
+                check_type_internal(subject, annotation, memo)
+
+            Registry.root.z_next[1] = Node()
+            Registry.z_owner = Node
+            with pytest.raises(TypeCheckError, match="'z_owner' attribute"):
+                check_type_internal(subject, annotation, memo)
+
+            Registry.z_owner = Registry
+            check_type_internal(subject, annotation, memo)
+        finally:
+            assert memo.globals is globals_dict
+            assert memo.locals is locals_dict
+            assert memo.config is config
+            assert memo.self_type is Consumer
+
+    def test_classvar_recursive_same_object_different_protocol(
+        self, typing_provider: Any
+    ) -> None:
+        class InnerProtocol(typing_provider.Protocol):
+            parent: typing_provider.ClassVar[Any]
+            z_count: typing_provider.ClassVar[int]
+
+        class OuterProtocol(typing_provider.Protocol):
+            child: typing_provider.ClassVar[InnerProtocol]
+
+        InnerProtocol.__annotations__["parent"] = OuterProtocol
+
+        class Present:
+            z_count = "wrong"
+
+        subject = Present()
+        Present.child = Present.parent = subject
+        with pytest.raises(TypeCheckError, match="'z_count' attribute"):
+            check_type(subject, OuterProtocol)
+
+        Present.z_count = 1
+        assert check_type(subject, OuterProtocol) is subject
+
+    def test_protocol_recursion_state_does_not_escape_context(
+        self, typing_provider: Any
+    ) -> None:
+        class MyProtocol(typing_provider.Protocol):
+            count: typing_provider.ClassVar[int]
+
+        contexts = []
+
+        class Present:
+            value = 1
+
+            @property
+            def count(self) -> int:
+                contexts.append(copy_context())
+                return self.value
+
+        subject = Present()
+        check_type(subject, MyProtocol)
+        subject.value = "wrong"
+        with pytest.raises(TypeCheckError, match="'count' attribute"):
+            contexts[0].run(check_type, subject, MyProtocol)
+
+    @pytest.mark.parametrize("valid", [True, False], ids=["valid", "invalid"])
+    def test_nested_protocol_memo_preserved(self, valid: bool) -> None:
+        class Link(Protocol):
+            next: list[Self]
+
+        class Node:
+            next: list[Any]
+
+        class RegistryProtocol(Protocol):
+            root: ClassVar[Link]
+
+        class Registry:
+            root = Node()
+
+        class Consumer:
+            pass
+
+        # ALL_ITEMS must survive both protocol boundaries to check the second item.
+        Registry.root.next = [Node(), Node() if valid else Registry()]
+        globals_dict, locals_dict = globals(), locals()
+        config = TypeCheckConfiguration(
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS
+        )
+        memo = TypeCheckMemo(
+            globals_dict, locals_dict, self_type=Consumer, config=config
+        )
+        with (
+            nullcontext()
+            if valid
+            else pytest.raises(TypeCheckError, match="'next' attribute item 1")
+        ):
+            check_type_internal(Registry(), RegistryProtocol, memo)
+
+        assert memo.globals is globals_dict
+        assert memo.locals is locals_dict
+        assert memo.config is config
+        assert memo.self_type is Consumer
+
     def test_missing_method(self) -> None:
         class MyProtocol(Protocol):
             def meth(self) -> None:
@@ -1741,6 +3041,177 @@ class TestProtocol:
             f"^{qualified_name(Foo)} is not compatible with the "
             f"{MyProtocol.__qualname__} protocol because it has no method named "
             f"'meth'"
+        )
+
+    @pytest.mark.parametrize(
+        "exc_factory",
+        [
+            pytest.param(lambda: ValueError("nope"), id="ValueError"),
+            pytest.param(lambda: KeyError("nope"), id="KeyError"),
+            pytest.param(lambda: RuntimeError("nope"), id="RuntimeError"),
+            pytest.param(lambda: RecursionError(), id="RecursionError"),
+        ],
+    )
+    def test_attribute_lookup_error_is_wrapped(
+        self, exc_factory: Callable[[], Exception]
+    ) -> None:
+        # A __getattr__ that raises something other than AttributeError is legal
+        # Python, and there is no way to tell from here whether the attribute is
+        # present. Whatever happens, the caller must only have to catch
+        # TypeCheckError, as the documentation promises.
+        class MyProtocol(Protocol):
+            member: int
+
+        class Hostile:
+            def __getattr__(self, name: str) -> int:
+                raise exc_factory()
+
+        exc = exc_factory()
+        with pytest.raises(
+            TypeCheckError, match="reading its 'member' attribute"
+        ) as ei:
+            check_type(Hostile(), MyProtocol)
+
+        # The original exception is kept as the cause so the original diagnosis is
+        # not lost.
+        assert ei.value.__cause__ is not None
+        assert type(ei.value.__cause__) is type(exc)
+
+    @pytest.mark.parametrize(
+        "exc_factory",
+        [
+            pytest.param(lambda: ValueError("nope"), id="ValueError"),
+            pytest.param(lambda: RecursionError(), id="RecursionError"),
+        ],
+    )
+    def test_method_lookup_error_is_wrapped(
+        self, exc_factory: Callable[[], Exception]
+    ) -> None:
+        class MyProtocol(Protocol):
+            def meth(self) -> None:
+                pass
+
+        class Hostile:
+            def __getattr__(self, name: str):
+                raise exc_factory()
+
+        with pytest.raises(TypeCheckError, match="reading its 'meth' method") as ei:
+            check_type(Hostile(), MyProtocol)
+
+        assert ei.value.__cause__ is not None
+
+    def test_property_member_is_required(self) -> None:
+        # A property in a protocol body is neither an annotation nor a callable, so
+        # before this was handled the member matched neither branch and was not
+        # checked at all: an object with no such attribute was accepted.
+        class MyProtocol(Protocol):
+            @property
+            def prop(self) -> int: ...
+
+        class Missing:
+            pass
+
+        pytest.raises(TypeCheckError, check_type, Missing(), MyProtocol).match(
+            f"is not compatible with the {MyProtocol.__qualname__} protocol "
+            f"because it has no attribute named 'prop'"
+        )
+
+        class Present:
+            @property
+            def prop(self) -> int:
+                return 1
+
+        check_type(Present(), MyProtocol)
+
+    def test_property_raising_does_not_fail_presence_check(self) -> None:
+        # A property in a protocol body is checked for presence via getattr_static,
+        # so an object whose property getter raises (e.g. not initialized yet)
+        # passes the check without running the getter, matching runtime_checkable
+        # protocol (isinstance) behavior on Python 3.12+.
+        class MyProtocol(Protocol):
+            @property
+            def prop(self) -> int: ...
+
+        class Hostile:
+            @property
+            def prop(self) -> int:
+                raise ValueError("boom")
+
+        check_type(Hostile(), MyProtocol)
+
+    def test_base_exception_from_lookup_still_propagates(self) -> None:
+        # Only Exception is wrapped. KeyboardInterrupt and friends must not be
+        # swallowed and turned into a type error.
+        class MyProtocol(Protocol):
+            member: int
+
+        class Hostile:
+            def __getattr__(self, name: str) -> int:
+                raise KeyboardInterrupt()
+
+        with pytest.raises(KeyboardInterrupt):
+            check_type(Hostile(), MyProtocol)
+
+    @pytest.mark.parametrize(
+        "default",
+        [
+            pytest.param("point", id="str"),
+            pytest.param(None, id="None"),
+            pytest.param({}, id="dict"),
+            pytest.param(object(), id="object"),
+        ],
+    )
+    def test_unannotated_protocol_attribute_is_not_a_member(self, default) -> None:
+        # An attribute a protocol body defines by assignment, with no declared
+        # type, is not a protocol member. mypy rejects the declaration outright
+        # ("All protocol members must have explicitly declared types") and pyright
+        # accepts a subject that lacks it, so a subject without it must be
+        # accepted here too.
+        #
+        # This is the counterpart of test_property_member_is_required: the member
+        # check keys off the kind of object the protocol body holds, and a plain
+        # assignment is not a member the way a property is.
+        class MyProtocol(Protocol):
+            concrete = default
+
+        class Minimal:
+            pass
+
+        check_type(Minimal(), MyProtocol)
+
+    def test_unannotated_helper_beside_a_real_member_is_not_required(self) -> None:
+        # The realistic shape: a protocol with real members plus a concrete
+        # class-level helper. Implementations are not required to inherit from the
+        # protocol, so they need not carry the helper.
+        class MyProtocol(Protocol):
+            name: str
+
+            def compute(self) -> int:
+                return 0
+
+            _cache = ()
+
+        class Minimal:
+            name = "x"
+
+            def compute(self) -> int:
+                return 1
+
+        check_type(Minimal(), MyProtocol)
+
+    def test_annotated_default_is_still_a_member(self) -> None:
+        # The other side of the line: an assignment *with* a declared type is a
+        # member, with or without a default. That was already the case before this
+        # change and must stay that way.
+        class MyProtocol(Protocol):
+            registry: tuple = ()
+
+        class Minimal:
+            pass
+
+        pytest.raises(TypeCheckError, check_type, Minimal(), MyProtocol).match(
+            f"is not compatible with the {MyProtocol.__qualname__} protocol "
+            f"because it has no attribute named 'registry'"
         )
 
     def test_too_many_posargs(self) -> None:
@@ -1981,6 +3452,115 @@ class TestAnnotated:
             "int is not an instance of str"
         )
 
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            pytest.param(Annotated[Any, "meta"], id="any"),
+            pytest.param(Annotated[SubclassableAny, "meta"], id="subclassable_any"),
+            pytest.param(Annotated[Annotated[Any, "inner"], "outer"], id="nested_any"),
+            pytest.param(Annotated["Any", "meta"], id="forward_ref_any"),
+        ],
+    )
+    def test_any(self, annotation):
+        assert check_type(123, annotation) == 123
+        assert check_type(None, annotation) is None
+
+    def test_any_custom_metadata_lookup(self, monkeypatch):
+        seen = []
+
+        def check_positive(value, origin_type, args, memo):
+            if not isinstance(value, int) or value <= 0:
+                raise TypeCheckError("is not positive")
+
+        def lookup(origin_type, args, extras):
+            seen.append((origin_type, args, extras))
+            if "positive" in extras:
+                return check_positive
+
+            return None
+
+        from typeguard import checker_lookup_functions
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [*checker_lookup_functions, lookup],
+        )
+        assert check_type(5, Annotated[Any, "positive"]) == 5
+        assert seen == [(Any, (), ("positive",))]
+        with pytest.raises(TypeCheckError, match="is not positive"):
+            check_type(-1, Annotated[Any, "positive"])
+
+    def test_forward_ref(self):
+        assert check_type(1, Annotated["int", "meta"]) == 1
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", Annotated["int", "meta"])
+
+        assert check_type([1, 2], Annotated["list[int]", "meta"]) == [1, 2]
+        with pytest.raises(
+            TypeCheckError, match="item 0 of list is not an instance of int"
+        ):
+            check_type(["invalid"], Annotated["list[int]", "meta"])
+
+        assert check_type(None, Annotated["None", "meta"]) is None
+        expected = (
+            "int is not an instance of NoneType"
+            if sys.version_info < (3, 14)
+            else "int is not None"
+        )
+        with pytest.raises(TypeCheckError, match=expected):
+            check_type(1, Annotated["None", "meta"])
+
+    def test_forward_ref_nested_annotated_metadata(self, monkeypatch):
+        Inner = Annotated[int, "inner"]
+        seen = []
+
+        def lookup(origin_type, args, extras):
+            seen.append((origin_type, extras))
+
+        from typeguard import checker_lookup_functions
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup, *checker_lookup_functions],
+        )
+        assert check_type(1, Annotated["Inner", "outer"]) == 1
+        assert seen == [(int, ("inner", "outer"))]
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", Annotated["Inner", "outer"])
+
+    @pytest.mark.parametrize(
+        "policy, contextmanager",
+        [
+            pytest.param(ForwardRefPolicy.ERROR, pytest.raises(NameError), id="error"),
+            pytest.param(
+                ForwardRefPolicy.WARN, pytest.warns(TypeHintWarning), id="warn"
+            ),
+            pytest.param(ForwardRefPolicy.IGNORE, nullcontext(), id="ignore"),
+        ],
+    )
+    def test_forward_ref_policy(
+        self, policy: ForwardRefPolicy, contextmanager: ContextManager
+    ):
+        with contextmanager:
+            check_type(
+                1,
+                Annotated[ForwardRef("NonExistentType"), "meta"],
+                forward_ref_policy=policy,
+            )
+
+    def test_cyclic_forward_ref(self):
+        Cyclic = ForwardRef("Cyclic")
+        assert check_type(1, Cyclic) == 1
+
+        CyclicAnnotated = Annotated["CyclicAnnotated", "meta"]
+        assert check_type(1, CyclicAnnotated) == 1
+
+        ChainedB = ForwardRef("int")  # noqa: F841
+        ChainedA = ForwardRef("ChainedB")
+        assert check_type(1, ChainedA) == 1
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", ChainedA)
+
     @pytest.mark.parametrize("alias_value", [int, Annotated[int, "inner"]])
     def test_type_alias(self, typing_provider, alias_value):
         if not hasattr(typing_provider, "TypeAliasType"):
@@ -1991,6 +3571,28 @@ class TestAnnotated:
         assert check_type(1, annotation) == 1
         with pytest.raises(TypeCheckError, match="str is not an instance of int"):
             check_type("invalid", annotation)
+
+    def test_type_alias_forward_ref_and_annotated_any(self, typing_provider):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        ref_alias = typing_provider.TypeAliasType("RefAlias", ForwardRef("int"))
+        assert check_type(1, ref_alias) == 1
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", ref_alias)
+
+        nested_alias = typing_provider.TypeAliasType("NestedAlias", ref_alias)
+        assert check_type(1, nested_alias) == 1
+        with pytest.raises(TypeCheckError, match="str is not an instance of int"):
+            check_type("invalid", nested_alias)
+
+        cyclic_alias = typing_provider.TypeAliasType(
+            "CyclicAlias", ForwardRef("cyclic_alias")
+        )
+        assert check_type(1, cyclic_alias) == 1
+
+        any_alias = typing_provider.TypeAliasType("AnyAlias", Annotated[Any, "meta"])
+        assert check_type(123, any_alias) == 123
 
     def test_type_alias_metadata(self, typing_provider, monkeypatch):
         if not hasattr(typing_provider, "TypeAliasType"):
@@ -2011,6 +3613,56 @@ class TestAnnotated:
         check_type(1, Annotated[alias, "outer"])
         assert seen == [(alias, ("outer",)), (int, ("inner",))]
 
+        seen.clear()
+        check_type(1, Annotated["alias", "outer"])
+        assert seen == [(alias, ("outer",)), (int, ("inner",))]
+
+    def test_cyclic_annotated_type_alias(self, typing_provider):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        CyclicAnnotated = typing_provider.TypeAliasType(
+            "CyclicAnnotated", Annotated[ForwardRef("CyclicAnnotated"), "meta"]
+        )
+        assert check_type(1, CyclicAnnotated) == 1
+        assert check_type(1, Annotated[CyclicAnnotated, "outer"]) == 1
+
+        AliasA = typing_provider.TypeAliasType(
+            "AliasA", Annotated[ForwardRef("AliasB"), "a"]
+        )
+        AliasB = typing_provider.TypeAliasType(
+            "AliasB", Annotated[ForwardRef("AliasA"), "b"]
+        )
+        assert check_type(1, AliasA) == 1
+        assert check_type(1, AliasB) == 1
+        assert check_type(1, Annotated[AliasA, "outer"]) == 1
+
+    def test_type_alias_custom_metadata_checker(self, typing_provider, monkeypatch):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        alias = typing_provider.TypeAliasType("Alias", int)
+
+        def check_positive(value, origin_type, args, memo):
+            if not isinstance(value, int) or value <= 0:
+                raise TypeCheckError("is not positive")
+
+        def lookup(origin_type, args, extras):
+            if origin_type is alias and "positive" in extras:
+                return check_positive
+
+            return None
+
+        from typeguard import checker_lookup_functions
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [*checker_lookup_functions, lookup],
+        )
+        assert check_type(5, Annotated[alias, "positive"]) == 5
+        with pytest.raises(TypeCheckError, match="is not positive"):
+            check_type(-1, Annotated[alias, "positive"])
+
 
 class TestLiteralString:
     def test_valid(self):
@@ -2030,6 +3682,38 @@ class TestTypeGuard:
         pytest.raises(TypeCheckError, check_type, 1, TypeGuard).match(
             "int is not an instance of bool"
         )
+
+
+_never_targets: list[Any] = [NoReturn, Never]
+if sys.version_info >= (3, 11):
+    from typing import Never as StdlibNever
+
+    if StdlibNever not in _never_targets:
+        _never_targets.append(StdlibNever)
+
+
+class TestNever:
+    @pytest.mark.parametrize("target", _never_targets)
+    def test_bare_and_nested_failures(self, target: Any):
+        pytest.raises(TypeCheckError, check_type, 1, target)
+        pytest.raises(TypeCheckError, check_type, [1], list[target])
+        pytest.raises(TypeCheckError, check_type, {"a": 1}, dict[str, target])
+        pytest.raises(TypeCheckError, check_type, (1,), tuple[target, ...])
+        pytest.raises(TypeCheckError, check_type, [1], Sequence[target])
+        pytest.raises(TypeCheckError, check_type, "x", Union[int, target])
+        pytest.raises(TypeCheckError, check_type, "x", target | int)
+        pytest.raises(TypeCheckError, check_type, 1, Optional[target])  # noqa: UP045
+        pytest.raises(TypeCheckError, check_type, 1, target | None)
+        pytest.raises(TypeCheckError, check_type, int, type[target])
+
+    @pytest.mark.parametrize("target", _never_targets)
+    def test_valid_empty_and_union_other(self, target: Any):
+        assert check_type([], list[target]) == []
+        assert check_type({}, dict[str, target]) == {}
+        assert check_type((), tuple[target, ...]) == ()
+        assert check_type(1, Union[int, target]) == 1
+        assert check_type(1, target | int) == 1
+        assert check_type(None, Optional[target]) is None  # noqa: UP045
 
 
 class TestTypeIs:
@@ -2132,3 +3816,41 @@ def test_check_against_tuple_success():
 
 def test_check_against_tuple_failure():
     pytest.raises(TypeCheckError, check_type, "aa", (int, bytes))
+
+
+def test_argname():
+    pattern = r"^settings\['timeout'\] \(str\) is not an instance of int$"
+    with pytest.raises(TypeCheckError, match=pattern):
+        check_type("30", int, argname="settings['timeout']")
+
+
+def test_argname_empty():
+    with pytest.raises(TypeCheckError, match=r"^str is not an instance of int$"):
+        check_type("30", int, argname="")
+
+
+def test_argname_nested():
+    pattern = r"^item 0 of ports \(list\) is not an instance of int$"
+    with pytest.raises(TypeCheckError, match=pattern):
+        check_type(["443", 80], List[int], argname="ports")
+
+
+def test_argname_fail_callback():
+    errors: list[TypeCheckError] = []
+    value = check_type(
+        "30",
+        int,
+        argname="timeout",
+        typecheck_fail_callback=lambda exc, memo: errors.append(exc),
+    )
+    assert value == "30"
+    assert [str(exc) for exc in errors] == ["timeout (str) is not an instance of int"]
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 11),
+    reason="SpooledTemporaryFile does not subclass IOBase before Python 3.11",
+)
+def test_autospecced_spooled_temporary_file_io():
+    value = create_autospec(tempfile.SpooledTemporaryFile, instance=True)
+    check_type(value, IO)
