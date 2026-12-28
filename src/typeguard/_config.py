@@ -117,6 +117,15 @@ class TypeCheckConfiguration:
          an ``if TYPE_CHECKING:`` block)
 
          Default: ``False``
+
+    .. attribute:: check_generic_bases
+       :type: bool
+
+         Resolve type variables in instance and class methods from concrete generic
+         base classes. Unbound and ambiguous variables keep their normal bound or
+         constraint checks.
+
+         Default: ``False``
     """
 
     forward_ref_policy: ForwardRefPolicy = ForwardRefPolicy.WARN
@@ -126,6 +135,7 @@ class TypeCheckConfiguration:
     )
     debug_instrumentation: bool = False
     warn_on_unchecked_types: bool = False
+    check_generic_bases: bool = False
 
 
 global_config = TypeCheckConfiguration()

@@ -1,0 +1,1 @@
+Added optional checking of concrete type arguments inherited from generic base classes.

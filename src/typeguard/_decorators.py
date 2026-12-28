@@ -344,6 +344,7 @@ def typechecked(
     collection_check_strategy: CollectionCheckStrategy | Unset = unset,
     debug_instrumentation: bool | Unset = unset,
     warn_on_unchecked_types: bool | Unset = unset,
+    check_generic_bases: bool | Unset = unset,
 ) -> Callable[[T_CallableOrType], T_CallableOrType]: ...
 
 
@@ -355,6 +356,7 @@ def typechecked(
     collection_check_strategy: CollectionCheckStrategy | Unset = unset,
     debug_instrumentation: bool | Unset = unset,
     warn_on_unchecked_types: bool | Unset = unset,
+    check_generic_bases: bool | Unset = unset,
 ) -> Any:
     """
     Instrument the target function to perform run-time type checking.
@@ -391,6 +393,8 @@ def typechecked(
         :attr:`.TypeCheckConfiguration.debug_instrumentation`
     :param warn_on_unchecked_types: override for
         :attr:`.TypeCheckConfiguration.warn_on_unchecked_types`
+    :param check_generic_bases: override for
+        :attr:`.TypeCheckConfiguration.check_generic_bases`
 
     """
     if target is None:
@@ -401,6 +405,7 @@ def typechecked(
             collection_check_strategy=collection_check_strategy,
             debug_instrumentation=debug_instrumentation,
             warn_on_unchecked_types=warn_on_unchecked_types,
+            check_generic_bases=check_generic_bases,
         )
 
     if not __debug__ or os.environ.get("TYPEGUARD_DISABLE") == "1":

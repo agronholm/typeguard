@@ -235,7 +235,9 @@ The following types from the standard library have specialized support:
        positives can happen when constructing :class:`typing.TypedDict` classes using
        old-style syntax (see `issue 42059`_)
    * - :class:`typing.TypeVar`
-     - Constraints and bound types are typechecked
+     - Constraints and bound types are checked. Enable
+       ``check_generic_bases`` to also check concrete arguments inherited
+       from a generic base class.
    * - :class:`typing.Union`
      - :pep:`604` unions are supported on all Python versions when
        ``from __future__ import annotations`` is used
