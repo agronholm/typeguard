@@ -1,0 +1,2 @@
+Fixed ``TYPE_CHECKING`` guards written as ``typing.TYPE_CHECKING`` or ``typing_extensions.TYPE_CHECKING`` not being recognized, causing imports guarded by them to be instrumented and checked at runtime
+(PR by @feiiiiii5)
