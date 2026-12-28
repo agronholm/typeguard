@@ -70,7 +70,9 @@ def _fixture_module(name: str, method: str):
 
 @pytest.fixture(scope="module")
 def dummymodule(method: str):
-    return _fixture_module("dummymodule", method)
+    yield _fixture_module("dummymodule", method)
+    # Don't leave the instrumented module cached for other test modules
+    del sys.modules["dummymodule"]
 
 
 @pytest.fixture(scope="module")
@@ -78,7 +80,8 @@ def deferredannos(method: str):
     if sys.version_info < (3, 14):
         raise pytest.skip("Deferred annotations are only supported in Python 3.14+")
 
-    return _fixture_module("deferredannos", method)
+    yield _fixture_module("deferredannos", method)
+    del sys.modules["deferredannos"]
 
 
 @pytest.fixture(scope="module")
@@ -86,7 +89,8 @@ def dummymodule_py312(method: str):
     if sys.version_info < (3, 12):
         raise pytest.skip("This test requires Python 3.12+")
 
-    return _fixture_module("dummymodule_py312", method)
+    yield _fixture_module("dummymodule_py312", method)
+    del sys.modules["dummymodule_py312"]
 
 
 def test_type_checked_func(dummymodule):
