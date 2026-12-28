@@ -8,7 +8,8 @@
   :target: https://typeguard.readthedocs.io/en/latest/?badge=latest
   :alt: Documentation
 
-This library provides run-time type checking for functions defined with
+`Typeguard <https://pypi.org/project/typeguard/>`_ provides run-time type checking
+for functions defined with
 `PEP 484 <https://www.python.org/dev/peps/pep-0484/>`_ argument (and return) type
 annotations, and any arbitrary objects. It can be used together with static type
 checkers as an additional layer of type safety, to catch type violations that could only
@@ -44,15 +45,6 @@ Two options are provided for code instrumentation:
    * no manual code changes required in the target modules
    * requires the import hook to be installed before the targeted modules are imported
    * may clash with other import hooks
-
-Installation
-------------
-
-Install the package from `PyPI <https://pypi.org/project/typeguard/>`_ with ``pip``:
-
-.. code-block:: bash
-
-    pip install typeguard
 
 Comparison with static type checkers
 ------------------------------------
