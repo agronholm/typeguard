@@ -1,0 +1,4 @@
+Fixed classes, functions, assignments, ``type`` aliases, ``typing.TYPE_CHECKING``
+guards and dotted imports in module-level ``if TYPE_CHECKING:`` blocks not being
+ignored during instrumentation
+(PR by @eldertek)

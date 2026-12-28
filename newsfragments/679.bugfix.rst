@@ -1,0 +1,1 @@
+Fixed ``type[...]`` with a ``NewType`` argument raising ``TypeError`` instead of checking the class against the supertype.

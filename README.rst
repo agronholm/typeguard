@@ -1,17 +1,15 @@
 .. image:: https://github.com/agronholm/typeguard/actions/workflows/test.yml/badge.svg
   :target: https://github.com/agronholm/typeguard/actions/workflows/test.yml
   :alt: Build Status
-.. image:: https://coveralls.io/repos/agronholm/typeguard/badge.svg?branch=master&service=github
-  :target: https://coveralls.io/github/agronholm/typeguard?branch=master
+.. image:: https://coveralls.io/repos/agronholm/typeguard/badge.svg?branch=main&service=github
+  :target: https://coveralls.io/github/agronholm/typeguard?branch=main
   :alt: Code Coverage
 .. image:: https://readthedocs.org/projects/typeguard/badge/?version=latest
   :target: https://typeguard.readthedocs.io/en/latest/?badge=latest
   :alt: Documentation
-.. image:: https://tidelift.com/badges/package/pypi/typeguard
-  :target: https://tidelift.com/subscription/pkg/pypi-typeguard
-  :alt: Tidelift
 
-This library provides run-time type checking for functions defined with
+`Typeguard <https://pypi.org/project/typeguard/>`_ provides run-time type checking
+for functions defined with
 `PEP 484 <https://www.python.org/dev/peps/pep-0484/>`_ argument (and return) type
 annotations, and any arbitrary objects. It can be used together with static type
 checkers as an additional layer of type safety, to catch type violations that could only
@@ -47,6 +45,17 @@ Two options are provided for code instrumentation:
    * no manual code changes required in the target modules
    * requires the import hook to be installed before the targeted modules are imported
    * may clash with other import hooks
+
+Comparison with static type checkers
+------------------------------------
+
+Static type checkers such as `mypy <https://mypy-lang.org/>`_ analyze source code
+without running it. The checks they perform depend on the available type information
+and the checker's configuration.
+
+Typeguard checks actual values when instrumented functions run or when you call
+``check_type()``. For example, you can check that data parsed from a JSON response
+matches the type your code expects.
 
 See the documentation_ for further information.
 
