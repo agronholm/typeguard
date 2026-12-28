@@ -16,7 +16,7 @@ from typing import (
 )
 
 from . import _suppression
-from ._checkers import BINARY_MAGIC_METHODS, check_type_internal
+from ._checkers import BINARY_MAGIC_METHODS, check_type_internal, resolve_forwardref
 from ._config import (
     CollectionCheckStrategy,
     ForwardRefPolicy,
@@ -24,7 +24,7 @@ from ._config import (
 )
 from ._exceptions import TypeCheckError, TypeCheckWarning
 from ._memo import TypeCheckMemo
-from ._utils import evaluate_forwardref, find_function, get_stacklevel, qualified_name
+from ._utils import find_function, get_stacklevel, qualified_name
 
 if sys.version_info >= (3, 11):
     from typing import Literal, Never, TypeAlias
@@ -170,21 +170,17 @@ def check_argument_types() -> Literal[True]:
     return check_argument_types_internal(func.__name__, arguments, memo)
 
 
-def _is_never(annotation: Any, memo: TypeCheckMemo) -> bool:
-    if annotation is NoReturn or annotation is Never:
-        return True
-
+def _resolve_annotation(annotation: Any, memo: TypeCheckMemo) -> Any:
     if isinstance(annotation, str):
         annotation = ForwardRef(annotation)
 
     if isinstance(annotation, ForwardRef):
-        try:
-            resolved = evaluate_forwardref(annotation, memo)
-            return resolved is NoReturn or resolved is Never
-        except NameError:
-            return annotation.__forward_arg__ in ("NoReturn", "Never")
+        fallback = (
+            Never if annotation.__forward_arg__ in ("NoReturn", "Never") else None
+        )
+        return resolve_forwardref(annotation, memo, unresolved_fallback=fallback)
 
-    return False
+    return annotation
 
 
 def check_argument_types_internal(
@@ -196,7 +192,8 @@ def check_argument_types_internal(
         return True
 
     for argname, (value, annotation) in arguments.items():
-        if _is_never(annotation, memo):
+        annotation = _resolve_annotation(annotation, memo)
+        if annotation is NoReturn or annotation is Never:
             exc = TypeCheckError(
                 f"{func_name}() was declared never to be called but it was"
             )
@@ -252,7 +249,8 @@ def check_return_type_internal(
     if _suppression.type_checks_suppressed:
         return retval
 
-    if _is_never(annotation, memo):
+    annotation = _resolve_annotation(annotation, memo)
+    if annotation is NoReturn or annotation is Never:
         exc = TypeCheckError(f"{func_name}() was declared never to return but it did")
         if memo.config.typecheck_fail_callback:
             memo.config.typecheck_fail_callback(exc, memo)
@@ -288,7 +286,8 @@ def check_send_type(
     if _suppression.type_checks_suppressed:
         return sendval
 
-    if _is_never(annotation, memo):
+    annotation = _resolve_annotation(annotation, memo)
+    if annotation is NoReturn or annotation is Never:
         exc = TypeCheckError(
             f"{func_name}() was declared never to be sent a value to but it was"
         )
@@ -319,7 +318,8 @@ def check_yield_type(
     if _suppression.type_checks_suppressed:
         return yieldval
 
-    if _is_never(annotation, memo):
+    annotation = _resolve_annotation(annotation, memo)
+    if annotation is NoReturn or annotation is Never:
         exc = TypeCheckError(f"{func_name}() was declared never to yield but it did")
         if memo.config.typecheck_fail_callback:
             memo.config.typecheck_fail_callback(exc, memo)

@@ -2,12 +2,19 @@ import sys
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, ForwardRef
 
 import pytest
 from pytest import raises
 
-from typeguard import TypeCheckError, check_argument_types, check_return_type
+from typeguard import (
+    ForwardRefPolicy,
+    TypeCheckError,
+    TypeHintWarning,
+    check_argument_types,
+    check_return_type,
+    config,
+)
 
 
 @pytest.fixture(scope="module")
@@ -71,6 +78,61 @@ class TestCheckArgumentTypes:
 
         with raises(TypeCheckError, match=pattern):
             foo(*args, **kwargs)
+
+    def test_forward_reference_evaluated_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = 0
+
+        def factory() -> type[int]:
+            nonlocal calls
+            calls += 1
+            return int
+
+        monkeypatch.setitem(globals(), "factory", factory)
+
+        def foo(x: Any) -> None:
+            check_argument_types()
+
+        foo.__annotations__["x"] = ForwardRef("factory()")
+        foo(123)
+        assert calls == 1
+
+        with raises(TypeCheckError, match="is not an instance of int"):
+            foo("bad")
+
+        assert calls == 2
+
+    @pytest.mark.parametrize("policy", list(ForwardRefPolicy))
+    def test_unresolved_forward_reference_evaluated_once(
+        self, monkeypatch: pytest.MonkeyPatch, policy: ForwardRefPolicy
+    ) -> None:
+        calls = 0
+
+        def factory() -> Any:
+            nonlocal calls
+            calls += 1
+            raise NameError("missing type")
+
+        monkeypatch.setitem(globals(), "factory", factory)
+        monkeypatch.setattr(config, "forward_ref_policy", policy)
+
+        def foo(x: Any) -> None:
+            check_argument_types()
+
+        foo.__annotations__["x"] = ForwardRef("factory()")
+        if policy is ForwardRefPolicy.ERROR:
+            with raises(NameError, match="missing type"):
+                foo(123)
+        elif policy is ForwardRefPolicy.WARN:
+            with pytest.warns(
+                TypeHintWarning, match="Cannot resolve forward reference"
+            ):
+                foo(123)
+        else:
+            foo(123)
+
+        assert calls == 1
 
     def test_future_annotations_success(self, deferredmanual: ModuleType) -> None:
         deferredmanual.foo(1, "foo", True, False, z=b"foo", xyz=657, zzz=111)

@@ -1082,6 +1082,26 @@ def check_paramspec(
     pass  # No-op for now
 
 
+def resolve_forwardref(
+    annotation: ForwardRef, memo: TypeCheckMemo, *, unresolved_fallback: Any = None
+) -> Any:
+    try:
+        return evaluate_forwardref(annotation, memo)
+    except NameError:
+        if unresolved_fallback is not None:
+            return unresolved_fallback
+        if memo.config.forward_ref_policy is ForwardRefPolicy.ERROR:
+            raise
+        elif memo.config.forward_ref_policy is ForwardRefPolicy.WARN:
+            warnings.warn(
+                f"Cannot resolve forward reference {annotation.__forward_arg__!r}",
+                TypeHintWarning,
+                stacklevel=get_stacklevel(),
+            )
+
+        return Any
+
+
 def check_type_internal(
     value: Any,
     annotation: Any,
@@ -1100,19 +1120,7 @@ def check_type_internal(
     """
 
     if isinstance(annotation, ForwardRef):
-        try:
-            annotation = evaluate_forwardref(annotation, memo)
-        except NameError:
-            if memo.config.forward_ref_policy is ForwardRefPolicy.ERROR:
-                raise
-            elif memo.config.forward_ref_policy is ForwardRefPolicy.WARN:
-                warnings.warn(
-                    f"Cannot resolve forward reference {annotation.__forward_arg__!r}",
-                    TypeHintWarning,
-                    stacklevel=get_stacklevel(),
-                )
-
-            return
+        annotation = resolve_forwardref(annotation, memo)
 
     if type(annotation) in type_alias_types:
         annotation = annotation.__value__
