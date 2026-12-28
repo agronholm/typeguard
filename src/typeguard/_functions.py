@@ -392,11 +392,13 @@ def check_variable_assignment(
         if isinstance(targets, list):
             values_to_check = []
 
-            # Get all the available values from a generator or arbitrary iterator
-            if not isinstance(value_to_return, list):
-                value_to_return = list(value)
-
+            # Only consume single-pass iterators into a replayable value.
+            # Other targets in the chain need the original iterable.
             iterator = iter(value_to_return)
+            if iterator is value_to_return:
+                value_to_return = list(iterator)
+                iterator = iter(value_to_return)
+
             for index, (name, annotation) in enumerate(targets):
                 if name.startswith("*"):
                     remaining_values = list(iterator)

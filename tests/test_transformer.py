@@ -7,7 +7,7 @@ from textwrap import dedent
 import coverage
 import pytest
 
-from typeguard import TypeCheckError
+from typeguard import InstrumentationWarning, TypeCheckError
 from typeguard._transformer import TypeguardTransformer
 
 
@@ -31,6 +31,58 @@ def test_arguments_only() -> None:
             def foo(x: int) -> None:
                 memo = TypeCheckMemo(globals(), locals())
                 check_argument_types_internal('foo', {'x': (x, int)}, memo)
+        """
+        ).strip()
+    )
+
+
+def test_injected_import_aliased_when_function_binds_name() -> None:
+    # Regression test for #618: in import-hook mode the injected imports live
+    # at module level but are referenced from inside functions, so a name a
+    # function binds locally must be aliased instead of colliding with them.
+    node = parse(
+        dedent(
+            """
+            from typeguard import typechecked
+
+            @typechecked
+            def foo(x: int) -> int:
+                TypeCheckMemo = 5
+                return x
+
+            @typechecked
+            def bar(x: int) -> int:
+                try:
+                    raise ValueError
+                except ValueError as TypeCheckMemo:
+                    pass
+                return x
+            """
+        )
+    )
+    TypeguardTransformer().visit(node)
+    assert (
+        unparse(node)
+        == dedent(
+            """
+            from typeguard import TypeCheckMemo as TypeCheckMemo_
+            from typeguard._functions import check_argument_types_internal, check_return_type_internal
+            from typeguard import typechecked
+
+            def foo(x: int) -> int:
+                memo = TypeCheckMemo_(globals(), locals())
+                check_argument_types_internal('foo', {'x': (x, int)}, memo)
+                TypeCheckMemo = 5
+                return check_return_type_internal('foo', x, int, memo)
+
+            def bar(x: int) -> int:
+                memo = TypeCheckMemo_(globals(), locals())
+                check_argument_types_internal('bar', {'x': (x, int)}, memo)
+                try:
+                    raise ValueError
+                except ValueError as TypeCheckMemo:
+                    pass
+                return check_return_type_internal('bar', x, int, memo)
         """
         ).strip()
     )
@@ -934,6 +986,58 @@ class TestTypecheckingImport:
     Test that annotations imported conditionally on typing.TYPE_CHECKING are not used in
     run-time checks.
     """
+
+    def test_skipped_type_checks_recorded(self) -> None:
+        transformer = TypeguardTransformer()
+        transformer.visit(
+            parse(
+                dedent(
+                    """
+                    from typing import TYPE_CHECKING
+                    if TYPE_CHECKING:
+                        import typing
+                        from nonexistent import FooBar
+
+                    def foo(x: FooBar, y: typing.Collection) -> FooBar:
+                        return x
+
+                    def bar(x: list[FooBar]) -> int:
+                        return len(x)
+                    """
+                )
+            )
+        )
+        assert transformer.skipped_type_checks == {
+            ("FooBar", "foo"),
+            ("typing", "foo"),
+            ("FooBar", "bar"),
+        }
+
+    def test_warn_on_skipped_type_checks(self) -> None:
+        transformer = TypeguardTransformer()
+        transformer.visit(
+            parse(
+                dedent(
+                    """
+                    from typing import TYPE_CHECKING
+                    if TYPE_CHECKING:
+                        from nonexistent import FooBar
+
+                    def foo(x: FooBar) -> None:
+                        pass
+                    """
+                )
+            )
+        )
+        with pytest.warns(InstrumentationWarning) as warning_info:
+            transformer.warn_on_skipped_type_checks()
+
+        assert len(warning_info) == 1
+        assert str(warning_info[0].message) == (
+            "skipped type checking the annotation reference 'FooBar' in 'foo' because "
+            "'FooBar' is only available during static type checking (e.g. imported in "
+            "an 'if TYPE_CHECKING:' block)"
+        )
 
     def test_direct_references(self) -> None:
         node = parse(
