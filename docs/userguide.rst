@@ -71,6 +71,28 @@ row, you can pass ``argname`` to make it clear which one failed::
         # Raises TypeCheckError: settings['timeout'] (str) is not an instance of int
         check_type(settings[key], expected_type, argname=f"settings[{key!r}]")
 
+Returning a fallback from a failed check
+----------------------------------------
+
+By default, :func:`check_type` ignores the return value of a failure callback and
+returns the original object if the callback completes normally. To use the callback
+result as a fallback, pass ``return_callback_result=True``::
+
+    from typeguard import check_type
+
+    result = check_type(
+        "invalid",
+        int,
+        typecheck_fail_callback=lambda exc, memo: 0,
+        return_callback_result=True,
+    )
+    assert result == 0
+
+The fallback is returned as supplied, even if it is ``None``. It is not type checked.
+Successful or suppressed checks return the original value. Exceptions raised by
+the callback propagate as usual. This option only applies to direct calls to
+:func:`check_type`.
+
 Excluding booleans from numeric values
 ---------------------------------------
 

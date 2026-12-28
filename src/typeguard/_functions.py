@@ -39,6 +39,7 @@ else:
     from typing_extensions import Literal, Never, TypeAlias
 
 T = TypeVar("T")
+R = TypeVar("R")
 TypeCheckFailCallback: TypeAlias = Callable[[TypeCheckError, TypeCheckMemo], Any]
 
 
@@ -75,7 +76,21 @@ def check_type(
     typecheck_fail_callback: TypeCheckFailCallback | None = ...,
     collection_check_strategy: CollectionCheckStrategy = ...,
     argname: str | None = ...,
+    return_callback_result: Literal[False] = ...,
 ) -> T: ...
+
+
+@overload
+def check_type(
+    value: object,
+    expected_type: type[T],
+    *,
+    forward_ref_policy: ForwardRefPolicy = ...,
+    typecheck_fail_callback: Callable[[TypeCheckError, TypeCheckMemo], R],
+    collection_check_strategy: CollectionCheckStrategy = ...,
+    argname: str | None = ...,
+    return_callback_result: Literal[True],
+) -> T | R: ...
 
 
 @overload
@@ -87,6 +102,7 @@ def check_type(
     typecheck_fail_callback: TypeCheckFailCallback | None = ...,
     collection_check_strategy: CollectionCheckStrategy = ...,
     argname: str | None = ...,
+    return_callback_result: bool = ...,
 ) -> Any: ...
 
 
@@ -102,6 +118,7 @@ def check_type(
         TypeCheckConfiguration().collection_check_strategy
     ),
     argname: str | None = None,
+    return_callback_result: bool = False,
 ) -> Any:
     """
     Ensure that ``value`` matches ``expected_type``.
@@ -126,14 +143,17 @@ def check_type(
     :param expected_type: a class or generic type instance, or a tuple of such things
     :param forward_ref_policy: see :attr:`TypeCheckConfiguration.forward_ref_policy`
     :param typecheck_fail_callback:
-        see :attr`TypeCheckConfiguration.typecheck_fail_callback`
+        see :attr:`TypeCheckConfiguration.typecheck_fail_callback`
     :param collection_check_strategy:
         see :attr:`TypeCheckConfiguration.collection_check_strategy`
     :param argname: a name for ``value`` to use in the error message, in place of
         just the type name of the value (for example, ``argname="config"`` turns
         ``int is not an instance of str`` into
         ``config (int) is not an instance of str``)
-    :return: ``value``, unmodified
+    :param return_callback_result: on a type mismatch, return the value from
+        ``typecheck_fail_callback``, including ``None``. By default, callback return
+        values are ignored. This option only affects direct calls to this function.
+    :return: ``value``, or the callback result if requested and the check failed
     :raises TypeCheckError: if there is a type mismatch
 
     """
@@ -161,7 +181,9 @@ def check_type(
             exc.append_path_element(qualname)
 
         if config.typecheck_fail_callback:
-            config.typecheck_fail_callback(exc, memo)
+            replacement = config.typecheck_fail_callback(exc, memo)
+            if return_callback_result:
+                return replacement
         else:
             raise
 
