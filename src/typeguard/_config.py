@@ -34,10 +34,21 @@ class CollectionCheckStrategy(Enum):
     This has an effect on the following built-in checkers:
 
     * ``AbstractSet``
+    * ``ChainMap``
+    * ``Collection``
+    * ``Counter``
+    * ``defaultdict``
     * ``Dict``
+    * ``ItemsView``
+    * ``KeysView``
     * ``List``
     * ``Mapping``
+    * ``MappingProxyType``
+    * ``OrderedDict``
+    * ``Reversible``
     * ``Set``
+    * ``UserDict``
+    * ``ValuesView``
     * ``Tuple[<type>, ...]`` (arbitrarily sized tuples)
 
     Members:

@@ -2,12 +2,27 @@ from __future__ import annotations
 
 import sys
 import warnings
+from collections.abc import Callable as ABCCallable
 from collections.abc import Sequence
 from inspect import Parameter, signature
-from typing import Any, Callable, NoReturn, TypeVar, Union, get_type_hints, overload
+from typing import (
+    Any,
+    Callable,
+    ForwardRef,
+    NoReturn,
+    TypeVar,
+    Union,
+    get_type_hints,
+    overload,
+)
 
 from . import _suppression
-from ._checkers import BINARY_MAGIC_METHODS, check_type_internal
+from ._checkers import (
+    BINARY_MAGIC_METHODS,
+    UNRESOLVED_FORWARDREF,
+    check_type_internal,
+    resolve_forwardref,
+)
 from ._config import (
     CollectionCheckStrategy,
     ForwardRefPolicy,
@@ -26,6 +41,10 @@ T = TypeVar("T")
 TypeCheckFailCallback: TypeAlias = Callable[[TypeCheckError, TypeCheckMemo], Any]
 
 
+def _is_callable_annotation(origin: object) -> bool:
+    return origin is Callable or origin is ABCCallable
+
+
 @overload
 def check_type(
     value: object,
@@ -34,6 +53,7 @@ def check_type(
     forward_ref_policy: ForwardRefPolicy = ...,
     typecheck_fail_callback: TypeCheckFailCallback | None = ...,
     collection_check_strategy: CollectionCheckStrategy = ...,
+    argname: str | None = ...,
 ) -> T: ...
 
 
@@ -45,6 +65,7 @@ def check_type(
     forward_ref_policy: ForwardRefPolicy = ...,
     typecheck_fail_callback: TypeCheckFailCallback | None = ...,
     collection_check_strategy: CollectionCheckStrategy = ...,
+    argname: str | None = ...,
 ) -> Any: ...
 
 
@@ -59,6 +80,7 @@ def check_type(
     collection_check_strategy: CollectionCheckStrategy = (
         TypeCheckConfiguration().collection_check_strategy
     ),
+    argname: str | None = None,
 ) -> Any:
     """
     Ensure that ``value`` matches ``expected_type``.
@@ -86,6 +108,10 @@ def check_type(
         see :attr`TypeCheckConfiguration.typecheck_fail_callback`
     :param collection_check_strategy:
         see :attr:`TypeCheckConfiguration.collection_check_strategy`
+    :param argname: a name for ``value`` to use in the error message, in place of
+        just the type name of the value (for example, ``argname="config"`` turns
+        ``int is not an instance of str`` into
+        ``config (int) is not an instance of str``)
     :return: ``value``, unmodified
     :raises TypeCheckError: if there is a type mismatch
 
@@ -107,7 +133,12 @@ def check_type(
     try:
         check_type_internal(value, expected_type, memo)
     except TypeCheckError as exc:
-        exc.append_path_element(qualified_name(value, add_class_prefix=True))
+        qualname = qualified_name(value, add_class_prefix=True)
+        if argname:
+            exc.append_path_element(f"{argname} ({qualname})")
+        else:
+            exc.append_path_element(qualname)
+
         if config.typecheck_fail_callback:
             config.typecheck_fail_callback(exc, memo)
         else:
@@ -135,23 +166,56 @@ def check_argument_types() -> Literal[True]:
     frame = sys._getframe(1)
     func = find_function(frame)
     f_locals = frame.f_locals
-    memo = TypeCheckMemo(frame.f_globals, frame.f_locals)
     sig = signature(func, globals=frame.f_globals, locals=frame.f_locals)
+    memo_locals = {k: v for k, v in f_locals.items() if k not in sig.parameters}
+    memo = TypeCheckMemo(frame.f_globals, memo_locals)
     arguments = {}
     for param in sig.parameters.values():
         if param.annotation is Parameter.empty or param.annotation is Any:
             continue
 
+        annotation: Any = param.annotation
+        if isinstance(annotation, str):
+            # Undo the effect of ``from __future__ import annotations`` (PEP 563),
+            # which leaves annotations as plain strings. Wrapping them in
+            # ForwardRef allows resolving them against the caller's namespace
+            # below, like ``@typechecked`` and :func:`check_return_type` do.
+            annotation = ForwardRef(annotation)
+
         if param.kind is Parameter.VAR_POSITIONAL:
-            annotation: Any = tuple[param.annotation, ...]  # type: ignore[name-defined]
+            annotation = tuple[annotation, ...]
         elif param.kind is Parameter.VAR_KEYWORD:
-            annotation = dict[str, param.annotation]  # type: ignore[name-defined]
-        else:
-            annotation = param.annotation
+            annotation = dict[str, annotation]
 
         arguments[param.name] = (f_locals[param.name], annotation)
 
     return check_argument_types_internal(func.__name__, arguments, memo)
+
+
+def _resolve_annotation(
+    annotation: Any, memo: TypeCheckMemo
+) -> tuple[Any, set[Any] | None]:
+    if isinstance(annotation, str):
+        annotation = ForwardRef(annotation)
+
+    seen: set[Any] | None = None
+    while isinstance(annotation, ForwardRef):
+        if seen is None:
+            seen = set()
+        elif annotation in seen:
+            return Any, seen
+
+        seen.add(annotation)
+        fallback = (
+            Never
+            if annotation.__forward_arg__ in ("NoReturn", "Never")
+            else UNRESOLVED_FORWARDREF
+        )
+        annotation = resolve_forwardref(annotation, memo, unresolved_fallback=fallback)
+        if annotation is UNRESOLVED_FORWARDREF:
+            return Any, seen
+
+    return annotation, seen
 
 
 def check_argument_types_internal(
@@ -163,17 +227,19 @@ def check_argument_types_internal(
         return True
 
     for argname, (value, annotation) in arguments.items():
+        annotation, seen = _resolve_annotation(annotation, memo)
         if annotation is NoReturn or annotation is Never:
             exc = TypeCheckError(
                 f"{func_name}() was declared never to be called but it was"
             )
             if memo.config.typecheck_fail_callback:
                 memo.config.typecheck_fail_callback(exc, memo)
+                continue
             else:
                 raise exc
 
         try:
-            check_type_internal(value, annotation, memo)
+            check_type_internal(value, annotation, memo, seen=seen)
         except TypeCheckError as exc:
             qualname = qualified_name(value, add_class_prefix=True)
             exc.append_path_element(f'argument "{argname}" ({qualname})')
@@ -203,6 +269,10 @@ def check_return_type(retval: T) -> T:
     func = find_function(frame)
     memo = TypeCheckMemo(frame.f_globals, frame.f_locals)
     type_hints = get_type_hints(func, frame.f_globals, frame.f_locals)
+    if "return" not in type_hints:
+        # No return annotation, so there is nothing to check against - the same
+        # treatment unannotated parameters get in check_argument_types()
+        return retval
     return check_return_type_internal(func.__name__, retval, type_hints["return"], memo)
 
 
@@ -215,15 +285,17 @@ def check_return_type_internal(
     if _suppression.type_checks_suppressed:
         return retval
 
+    annotation, seen = _resolve_annotation(annotation, memo)
     if annotation is NoReturn or annotation is Never:
         exc = TypeCheckError(f"{func_name}() was declared never to return but it did")
         if memo.config.typecheck_fail_callback:
             memo.config.typecheck_fail_callback(exc, memo)
+            return retval
         else:
             raise exc
 
     try:
-        check_type_internal(retval, annotation, memo)
+        check_type_internal(retval, annotation, memo, seen=seen)
     except TypeCheckError as exc:
         # Allow NotImplemented if this is a binary magic method (__eq__() et al)
         if retval is NotImplemented and annotation is bool:
@@ -251,17 +323,19 @@ def check_send_type(
     if _suppression.type_checks_suppressed:
         return sendval
 
+    annotation, seen = _resolve_annotation(annotation, memo)
     if annotation is NoReturn or annotation is Never:
         exc = TypeCheckError(
             f"{func_name}() was declared never to be sent a value to but it was"
         )
         if memo.config.typecheck_fail_callback:
             memo.config.typecheck_fail_callback(exc, memo)
+            return sendval
         else:
             raise exc
 
     try:
-        check_type_internal(sendval, annotation, memo)
+        check_type_internal(sendval, annotation, memo, seen=seen)
     except TypeCheckError as exc:
         qualname = qualified_name(sendval, add_class_prefix=True)
         exc.append_path_element(f"the value sent to generator ({qualname})")
@@ -282,15 +356,17 @@ def check_yield_type(
     if _suppression.type_checks_suppressed:
         return yieldval
 
+    annotation, seen = _resolve_annotation(annotation, memo)
     if annotation is NoReturn or annotation is Never:
         exc = TypeCheckError(f"{func_name}() was declared never to yield but it did")
         if memo.config.typecheck_fail_callback:
             memo.config.typecheck_fail_callback(exc, memo)
+            return yieldval
         else:
             raise exc
 
     try:
-        check_type_internal(yieldval, annotation, memo)
+        check_type_internal(yieldval, annotation, memo, seen=seen)
     except TypeCheckError as exc:
         qualname = qualified_name(yieldval, add_class_prefix=True)
         exc.append_path_element(f"the yielded value ({qualname})")
