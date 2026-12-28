@@ -1,0 +1,1 @@
+Documented how to check structured NumPy arrays with a custom checker.

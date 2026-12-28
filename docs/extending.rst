@@ -111,3 +111,66 @@ there is ``my_checker_lookup``.
     order for the entry point to become discoverable.
 
 .. _entry point: https://docs.python.org/3/library/importlib.metadata.html#entry-points
+
+Checking structured NumPy arrays
+--------------------------------
+
+An array's dtype describes its elements. Use an array type for static checking
+and pass a structured dtype as extra metadata with :class:`typing.Annotated`.
+The following example registers a checker for arrays with that metadata. It
+requires NumPy in your application only.
+
+.. code-block:: python
+
+    from typing import Annotated, Any
+
+    import numpy as np
+    from numpy.typing import NDArray
+
+    from typeguard import (
+        TypeCheckerCallable,
+        TypeCheckError,
+        TypeCheckMemo,
+        checker_lookup_functions,
+        typechecked,
+    )
+
+
+    def lookup_array(
+        origin: Any, args: tuple[Any, ...], extras: tuple[Any, ...]
+    ) -> TypeCheckerCallable | None:
+        if origin is not np.ndarray:
+            return None
+
+        dtype = next((x for x in extras if isinstance(x, np.dtype)), None)
+        if dtype is None or dtype.names is None:
+            return None
+
+        def check_array(
+            value: Any, origin: Any, args: tuple[Any, ...], memo: TypeCheckMemo
+        ) -> None:
+            if not isinstance(value, np.ndarray):
+                raise TypeCheckError("is not a NumPy array")
+            if value.dtype != dtype:
+                raise TypeCheckError(f"has dtype {value.dtype}, expected {dtype}")
+
+        return check_array
+
+
+    checker_lookup_functions.append(lookup_array)
+    point = np.dtype([("kind", int), ("pos", float, (3,))])
+    Points = Annotated[NDArray[np.void], point]
+
+
+    @typechecked
+    def process(data: Points) -> None:
+        pass
+
+
+    process(np.zeros(4, dtype=point))
+
+The ``pos`` field in each record must contain three floats. Changing its shape
+to ``(2,)``, renaming a field or changing its precision raises
+:exc:`~typeguard.TypeCheckError`. This checks the dtype even for an empty
+array. It leaves the number of rows and the dimensions of the array itself
+unrestricted. Arrays without structured dtype metadata use the usual checks.
