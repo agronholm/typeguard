@@ -101,8 +101,8 @@ def wrap_with_type_checks(f: FunctionType) -> FunctionType:
     annotated local variables (those checks need the AST rewriting that
     :func:`instrument` performs).
     """
-    sig = signature(f, eval_str=True, globals=f.__globals__)
-    type_hints = get_type_hints(f, f.__globals__)
+    sig = signature(f)
+    type_hints = get_type_hints(f, f.__globals__, include_extras=True)
     checkable_arguments: dict[str, Any] = {}
     for param in sig.parameters.values():
         annotation = type_hints.get(param.name, param.annotation)
@@ -183,10 +183,9 @@ def has_annotated_locals(f: FunctionType) -> bool:
     )
 
 
-def instrument_or_wrap(f: FunctionType) -> FunctionType | str:
+def try_wrap_test(f: FunctionType) -> FunctionType | None:
     """
-    Instrument *f*, unless instrumenting it would discard the assertion rewriting applied
-    to its module by pytest while adding nothing that a wrapper cannot provide.
+    Preserve pytest assertion rewriting for tests that only need boundary checks.
 
     Recompiling the function from source (what :func:`instrument` does) throws away the
     assertion introspection that pytest's rewriter added, so for functions that contain
@@ -210,10 +209,10 @@ def instrument_or_wrap(f: FunctionType) -> FunctionType | str:
             # fall back to the previous behavior
             pass
 
-    return instrument(f)
+    return None
 
 
-def instrument(f: T_CallableOrType) -> FunctionType | str:
+def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionType | str:
     if not getattr(f, "__code__", None):
         return "no code associated"
     elif not getattr(f, "__module__", None):
@@ -225,6 +224,11 @@ def instrument(f: T_CallableOrType) -> FunctionType | str:
             "@typechecked only supports instrumenting functions wrapped with "
             "@classmethod, @staticmethod or @property"
         )
+
+    # Keep the caller of typechecked() at its original stack depth so that
+    # annotations referring to enclosing locals can be resolved below.
+    if isfunction(f) and (wrapped := try_wrap_test(f)) is not None:
+        return wrapped
 
     target_path = [item for item in f.__qualname__.split(".") if item != "<locals>"]
     module_source = inspect.getsource(sys.modules[f.__module__])
@@ -263,7 +267,11 @@ def instrument(f: T_CallableOrType) -> FunctionType | str:
         frame_locals = cast(FrameType, frame.f_back).f_locals
         cells: list[CellType] = []
         for key in new_code.co_freevars:
-            if key in instrumentor.names_used_in_annotations:
+            if key == "__class__" and owner is not None:
+                # Annotation instrumentation can introduce a class cell that was not
+                # present in the original method. Bind it to the class being decorated.
+                cells.append(make_cell(owner))
+            elif key in instrumentor.names_used_in_annotations:
                 # Find the value and make a new cell from it
                 value = frame_locals[key] if key in frame_locals else ForwardRef(key)
                 cells.append(make_cell(value))
@@ -326,11 +334,11 @@ def typechecked(
     annotated local variables.
 
     .. note:: In modules that pytest's assertion rewriter processes (i.e. test modules),
-        module level ``test*`` functions are wrapped rather than recompiled. Recompiling
+        module level ``test*`` functions without annotated local assignments can be wrapped. Recompiling
         them from source would drop the assertion rewriting, turning a failing ``assert``
         into a bare ``AssertionError``; wrapping keeps the introspection, at the cost of
-        one extra stack frame and of not checking assignments to annotated local variables
-        in those functions.
+        one extra stack frame. Tests with annotated local assignments still use AST
+        instrumentation.
 
     This can also be used as a class decorator. This will instrument all type annotated
     methods, including :func:`@classmethod <classmethod>`,
@@ -367,12 +375,12 @@ def typechecked(
     if isclass(target):
         for key, attr in target.__dict__.items():
             if is_method_of(attr, target):
-                retval = instrument_or_wrap(cast(FunctionType, attr))
+                retval = instrument(attr, owner=target)
                 if isfunction(retval):
                     setattr(target, key, retval)
             elif isinstance(attr, (classmethod, staticmethod)):
                 if is_method_of(attr.__func__, target):
-                    retval = instrument_or_wrap(cast(FunctionType, attr.__func__))
+                    retval = instrument(attr.__func__, owner=target)
                     if isfunction(retval):
                         wrapper = attr.__class__(retval)
                         setattr(target, key, wrapper)
@@ -381,7 +389,7 @@ def typechecked(
                 for name in ("fset", "fget", "fdel"):
                     property_func = kwargs[name] = getattr(attr, name)
                     if is_method_of(property_func, target):
-                        retval = instrument_or_wrap(cast(FunctionType, property_func))
+                        retval = instrument(property_func, owner=target)
                         if isfunction(retval):
                             kwargs[name] = retval
 
@@ -396,7 +404,7 @@ def typechecked(
         wrapper_class = target.__class__
         target = target.__func__  # type: ignore[assignment]
 
-    retval = instrument_or_wrap(cast(FunctionType, target))
+    retval = instrument(target)
     if isinstance(retval, str):
         warn(
             f"{retval} -- not typechecking {function_name(target)}",
