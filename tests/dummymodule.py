@@ -13,6 +13,7 @@ from typing import (
     Literal,
     ParamSpec,
     Sequence,
+    Set,
     Tuple,
     Type,
     TypedDict,
@@ -332,6 +333,27 @@ def unpacking_assign_generator() -> Tuple[int, str]:
 
 
 @typechecked
+def unpacking_assign_chained() -> Tuple[int, str, Tuple[int, str]]:
+    x: int
+    x, y = z = (1, "foo")
+    return x, y, z
+
+
+@typechecked
+def unpacking_assign_chained_dict() -> Tuple[str, str, Dict[str, int]]:
+    x: str
+    x, y = z = {"a": 1, "b": 2}
+    return x, y, z
+
+
+@typechecked
+def unpacking_assign_chained_set() -> Tuple[int, Set[int]]:
+    x: int
+    (x,) = z = {1}
+    return x, z
+
+
+@typechecked
 def unpacking_assign_star_with_annotation() -> Tuple[int, List[bytes], str]:
     x: int
     z: str
@@ -599,3 +621,10 @@ class ClassWithLateNestedEnum:
 
     class NestedEnum(Enum):
         value = 1
+
+
+@typechecked
+def unpacking_assign_reusable(source):
+    x: int
+    x, y = z = source
+    return x, y, z

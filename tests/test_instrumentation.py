@@ -345,6 +345,18 @@ def test_unpacking_assign_from_generator(dummymodule):
     assert dummymodule.unpacking_assign_generator() == (1, "foo")
 
 
+def test_unpacking_assign_chained(dummymodule):
+    assert dummymodule.unpacking_assign_chained() == (1, "foo", (1, "foo"))
+
+
+def test_unpacking_assign_chained_dict(dummymodule):
+    assert dummymodule.unpacking_assign_chained_dict() == ("a", "b", {"a": 1, "b": 2})
+
+
+def test_unpacking_assign_chained_set(dummymodule):
+    assert dummymodule.unpacking_assign_chained_set() == (1, {1})
+
+
 def test_unpacking_assign_star_with_annotation(dummymodule):
     assert dummymodule.unpacking_assign_star_with_annotation() == (
         1,
@@ -687,3 +699,15 @@ class TestTypeAlias:
             match=r'argument "x" \(class dict\) is not a subclass of list',
         ):
             dummymodule_py312.func_using_type_of_type_alias(dict)
+
+
+def test_unpacking_assign_preserves_reusable_iterables(dummymodule):
+    class Reusable:
+        def __iter__(self):
+            return iter((1, 2))
+
+    for source in ({"a": 1, "b": 2}.values(), Reusable()):
+        x, y, z = dummymodule.unpacking_assign_reusable(source)
+        assert (x, y) == (1, 2)
+        assert z is source
+        assert list(z) == [1, 2]
