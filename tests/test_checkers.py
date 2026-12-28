@@ -691,6 +691,33 @@ class TestUserDictAndMappingProxy:
             ).match("is not an instance of int")
 
 
+class TestUserList:
+    def test_valid(self):
+        check_type(collections.UserList(["a"]), collections.UserList[str])
+
+    def test_bad_item_type(self):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            collections.UserList([1]),
+            collections.UserList[str],
+        ).match("item 0 of collections.UserList is not an instance of str")
+
+    def test_plain_list_is_rejected(self):
+        pytest.raises(
+            TypeCheckError, check_type, ["a"], collections.UserList[str]
+        ).match("list is not an instance of collections.UserList")
+
+    def test_full_check_fail(self):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            collections.UserList(["a", 1]),
+            collections.UserList[str],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        ).match("item 1 of collections.UserList is not an instance of str")
+
+
 class TestTypedDict:
     @pytest.mark.parametrize(
         "value, total, error_re",
