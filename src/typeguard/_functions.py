@@ -4,7 +4,8 @@ import sys
 import warnings
 from collections.abc import Callable as ABCCallable
 from collections.abc import Sequence
-from inspect import Parameter, signature
+from inspect import Parameter, getattr_static, signature
+from types import GenericAlias
 from typing import (
     Any,
     Callable,
@@ -39,6 +40,26 @@ else:
 
 T = TypeVar("T")
 TypeCheckFailCallback: TypeAlias = Callable[[TypeCheckError, TypeCheckMemo], Any]
+
+
+def _subscript_annotation(origin: Any, args: Any) -> Any:
+    """Preserve deferred type arguments on classes generic only in stubs."""
+    try:
+        return origin[args]
+    except TypeError as exc:
+        # Never mask a rejection by a real subscription implementation.
+        missing = object()
+        if (
+            exc.__traceback__ is not None
+            and exc.__traceback__.tb_next is None
+            and issubclass(type(origin), type)
+            and origin.__module__ != "builtins"
+            and getattr_static(type(origin), "__getitem__", missing) is missing
+            and getattr_static(origin, "__class_getitem__", missing) is missing
+        ):
+            return GenericAlias(origin, args)
+
+        raise
 
 
 def _is_callable_annotation(origin: object) -> bool:

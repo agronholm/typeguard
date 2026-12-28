@@ -782,7 +782,30 @@ class AnnotationTransformer(NodeTransformer):
 
             return ordinary
 
-        return self._visit_subscript(node)
+        result = self._visit_subscript(node)
+        if (
+            self.transformer._postponed_annotations
+            and isinstance(result, Subscript)
+            and isinstance(result.value, (Name, Attribute))
+            and not self._memo.name_matches(
+                result.value, *self.type_substitutions, *literal_names, *annotated_names
+            )
+            and not (
+                isinstance(result.value, Attribute)
+                and self._memo.name_matches(
+                    result.value.value, "collections.abc", "typing", "typing_extensions"
+                )
+            )
+            and not any(isinstance(child, ast.Slice) for child in walk(result.slice))
+        ):
+            # Evaluate the origin and arguments once. Only the copy used by
+            # instrumentation is transformed, never the original annotations.
+            helper = self.transformer._get_import(
+                "typeguard._functions", "_subscript_annotation"
+            )
+            return copy_location(Call(helper, [result.value, result.slice], []), node)
+
+        return result
 
     def _visit_subscript_item(
         self, origin: expr, item: expr, *, metadata: bool = False
@@ -962,6 +985,7 @@ class TypeguardTransformer(NodeTransformer):
         self.target_node: FunctionDef | AsyncFunctionDef | None = None
         self.target_lineno = target_lineno
         self._module_runtime_names: set[str] = set()
+        self._postponed_annotations = False
         self._callable_origin: tuple[Name, Name] | None = None
         self._callable_helper = Name("", Load())
         self._callable_import = alias("_is_callable_annotation")
@@ -1179,6 +1203,12 @@ class TypeguardTransformer(NodeTransformer):
     def visit_Module(self, node: Module) -> Module:
         self._module_memo = self._memo = TransformMemo(node, None, ())
         self._module_runtime_names = self._collect_module_runtime_names(node)
+        self._postponed_annotations = any(
+            isinstance(stmt, ImportFrom)
+            and stmt.module == "__future__"
+            and any(name.name == "annotations" for name in stmt.names)
+            for stmt in node.body
+        )
         # Collect module level names up front so that injected names avoid
         # bindings that only appear later in the module (see
         # collect_module_names()). In import-hook mode (target_path is None)

@@ -37,6 +37,7 @@ _INJECTED_INTERNAL_KEYS: frozenset[str] = frozenset(
     f"{name}{'_' * suffix}"
     for name in (
         "TypeCheckMemo",
+        "_subscript_annotation",
         "check_argument_types_internal",
         "check_return_type_internal",
         "check_yield_type",
