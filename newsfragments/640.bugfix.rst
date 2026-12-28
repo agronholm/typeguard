@@ -1,2 +1,5 @@
-Fixed ``suppress_type_checks()`` suppressing checks in unrelated asyncio tasks and in the caller of a suspended generator, by making suppression context-local and scoping it to each generator/coroutine step
+Fixed ``@suppress_type_checks`` on coroutines, generators and asynchronous generators.
+Suppression now follows the current context instead of affecting all threads and tasks.
+New asyncio tasks normally inherit their creator's state. Suspending a decorated
+generator restores the caller's state.
 (PR by @feiiiiii5)

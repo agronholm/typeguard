@@ -58,12 +58,10 @@ def suppress_type_checks(
     When used as a decorator, all type checking is suppressed while the function is
     running.
 
-    Type checking will resume once no more context managers are active and no decorated
-    functions are running.
-
-    Suppression is local to the current context, so concurrent asyncio tasks do not
-    suppress checks in one another. Generators and coroutines only suppress their own
-    body: a generator does not suppress type checks in its caller while suspended.
+    Exiting a scope restores the previous suppression state in the current context.
+    Existing asyncio tasks keep independent states. Tasks created inside a suppressed
+    scope normally inherit its state. A decorated generator suppresses checks during
+    each step, leaving its caller's state unchanged between yields.
 
     """
 

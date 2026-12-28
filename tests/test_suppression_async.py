@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+from contextvars import Context
 
 import pytest
 
@@ -8,6 +9,38 @@ from typeguard import TypeCheckError, _suppression, check_type, suppress_type_ch
 
 def suppression_level() -> int:
     return _suppression.type_checks_suppressed.get()
+
+
+def test_nested_suppression_respects_isolated_contexts():
+    with suppress_type_checks():
+        with suppress_type_checks():
+            check_type(1, str)
+            with pytest.raises(TypeCheckError):
+                Context().run(check_type, 1, str)
+
+        check_type(1, str)
+
+    with pytest.raises(TypeCheckError):
+        check_type(1, str)
+
+
+def test_asyncio_task_inherits_context_at_creation():
+    async def run():
+        release = asyncio.Event()
+
+        async def child():
+            await release.wait()
+            return check_type(1, str)
+
+        with suppress_type_checks():
+            task = asyncio.create_task(child())
+
+        release.set()
+        assert await task == 1
+        with pytest.raises(TypeCheckError):
+            check_type(1, str)
+
+    asyncio.run(run())
 
 
 # Coroutine bodies
