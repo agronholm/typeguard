@@ -2,7 +2,7 @@ import sys
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import Any, ForwardRef
+from typing import Annotated, Any, ForwardRef
 
 import pytest
 from pytest import raises
@@ -102,6 +102,26 @@ class TestCheckArgumentTypes:
             foo("bad")
 
         assert calls == 2
+
+    @pytest.mark.skipif(sys.version_info < (3, 14), reason="ForwardRef.evaluate()")
+    def test_cyclic_forward_reference_evaluated_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls = 0
+
+        def factory() -> Any:
+            nonlocal calls
+            calls += 1
+            return Annotated[ForwardRef("factory()"), "meta"]
+
+        monkeypatch.setitem(globals(), "factory", factory)
+
+        def foo(x: Any) -> None:
+            check_argument_types()
+
+        foo.__annotations__["x"] = ForwardRef("factory()")
+        foo(123)
+        assert calls == 1
 
     @pytest.mark.parametrize("policy", list(ForwardRefPolicy))
     def test_unresolved_forward_reference_evaluated_once(
