@@ -10,10 +10,12 @@ from pytest import raises
 from typeguard import (
     ForwardRefPolicy,
     TypeCheckError,
+    TypeCheckMemo,
     TypeHintWarning,
     check_argument_types,
     check_return_type,
     config,
+    typechecked,
 )
 
 
@@ -250,3 +252,52 @@ class TestCheckReturnType:
             TypeCheckError, match=r"the return value \(str\) is not an instance of int"
         ):
             foo()
+
+
+class TestTypeCheckMemo:
+    def test_locals_without_injected_names_are_kept(self) -> None:
+        # Uninstrumented callers retain their original locals mapping.
+        locals_dict = {f"var{i}": i for i in range(400)}
+        memo = TypeCheckMemo(locals_dict, locals_dict)
+        assert memo.locals == locals_dict
+        assert memo.locals is locals_dict
+
+    def test_injected_names_are_dropped(self) -> None:
+        # The injected names (and their underscore-suffixed aliases) must
+        # not shadow the function's own globals when forward references are
+        # resolved against these locals.
+        locals_dict = {
+            "x": 1,
+            "TypeCheckMemo": TypeCheckMemo,
+            "TypeCheckMemo_": TypeCheckMemo,
+            "check_argument_types_internal": check_argument_types,
+        }
+        memo = TypeCheckMemo(locals_dict, locals_dict)
+        assert memo.locals == {"x": 1}
+        assert locals_dict["TypeCheckMemo"] is TypeCheckMemo
+
+    def test_user_typeguard_objects_are_kept(self) -> None:
+        # Only the injected names are dropped: a user-owned typeguard object
+        # under its own name stays in the snapshot (it resolves to the same
+        # object either way, and keeping it matches Python scoping).
+        locals_dict = {"typechecked": typechecked, "x": 1}
+        memo = TypeCheckMemo(locals_dict, locals_dict)
+        assert memo.locals == locals_dict
+
+
+def test_memo_leaves_user_bindings_untouched() -> None:
+    class Proxy:
+        def __getattribute__(self, attr: str) -> Any:
+            if attr == "__module__":
+                raise RuntimeError("unexpected module lookup")
+            return super().__getattribute__(attr)
+
+    obj = Proxy()
+    bindings = {
+        "TypeCheckMemo": TypeCheckMemo,
+        "x": obj,
+        "TypeCheckMemo_": obj,
+        "alias": typechecked,
+    }
+    memo = TypeCheckMemo({}, bindings)
+    assert memo.locals == {"x": obj, "TypeCheckMemo_": obj, "alias": typechecked}
