@@ -1,0 +1,5 @@
+Fixed generator functions with a quoted return annotation (like
+``-> "Iterator[int]"``) raising ``TypeCheckError`` on exhaustion and not having
+their yielded values checked, as the quoted annotation was not recognized as a
+generator annotation
+(PR by @Yasser-Ameur)
