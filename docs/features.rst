@@ -12,13 +12,19 @@ The following type checks are implemented in Typeguard:
 * Types of values returned from instrumented functions
 * Types of values yielded from instrumented generator functions
 * Types of values sent to instrumented generator functions
-* Types of values assigned to local variables within instrumented functions
+* Types of values assigned to local variables within instrumented functions,
+  including previously annotated names bound by ``for``, ``async for``,
+  ``with ... as`` and ``async with ... as``. These are checked right after Python
+  binds the target -- before the loop body runs, or before the next context
+  manager in the same ``with`` statement is entered.
 
 What does Typeguard NOT check?
 ------------------------------
 
 The following type checks are not yet supported in Typeguard:
 
+* Local variable bindings in exception handlers (``except ... as``), pattern
+  matching (``match``/``case``), imports (``import ... as``) and comprehensions
 * Types of values assigned to class or instance variables
 * Types of values assigned to global or nonlocal variables
 * Stubs defined with :func:`@overload <typing.overload>` (the implementation is checked
@@ -34,18 +40,21 @@ Other limitations
 Local references to nested classes
 ++++++++++++++++++++++++++++++++++
 
-Forward references from methods pointing to non-local nested classes cannot currently be
-resolved::
+When individual methods are instrumented with :func:`@typechecked <typechecked>`, forward
+references pointing to nested classes cannot currently be resolved::
 
     class Outer:
         class Inner:
             pass
 
-        # Cannot be resolved as the name is no longer available
+        # Cannot be resolved by @typechecked as the class does not exist yet when the
+        # method is recompiled
+        @typechecked
         def method(self) -> "Inner":
             return Outer.Inner()
 
-This shortcoming may be resolved in a future release.
+The import hook does not have this limitation because it instruments the complete class
+before compiling it.
 
 Using :func:`@typechecked <typechecked>` on top of other decorators
 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -72,7 +81,7 @@ Special considerations for ``if TYPE_CHECKING:``
 ------------------------------------------------
 
 Both the import hook and :func:`@typechecked <typechecked>` avoid checking against
-anything imported in a module-level ``if TYPE_CHECKING:`` (or
+names defined or imported in a module-level ``if TYPE_CHECKING:`` (or
 ``if typing.TYPE_CHECKING:``) block, since those types will not be available at run
 time. Therefore, no errors or warnings are emitted for such annotations, even when they
 would normally not be found.
@@ -187,7 +196,8 @@ The following types from the standard library have specialized support:
      - Field values are typechecked
    * - | :class:`typing.Never`
        | :class:`typing.NoReturn`
-     - Supported in argument and return type annotations
+     - No value is compatible with either annotation, including when nested inside
+       another supported annotation
    * - :class:`typing.Protocol`
      - Run-time protocols are checked with :func:`isinstance`, others are ignored
    * - :class:`typing.Self`
@@ -196,7 +206,8 @@ The following types from the standard library have specialized support:
        | :class:`frozenset`
        | :class:`typing.Set`
        | :class:`typing.AbstractSet`
-     - Contents are typechecked
+     - Contents are typechecked. Concrete ``set`` and ``frozenset`` annotations require
+       instances of those types, while ``AbstractSet`` accepts either type.
    * - | :class:`typing.Sequence`
        | :class:`collections.abc.Sequence`
      - Contents are typechecked
@@ -208,7 +219,8 @@ The following types from the standard library have specialized support:
    * - | :class:`type`
        | :class:`typing.Type`
      -
-   * - :class:`typing.TypeGuard`
+   * - | :class:`typing.TypeGuard`
+       | :data:`typing.TypeIs`
      - Checked as :class:`bool`
    * - :class:`typing.TypedDict`
      - Contents are typechecked; On Python 3.8 and earlier, ``total`` from superclasses

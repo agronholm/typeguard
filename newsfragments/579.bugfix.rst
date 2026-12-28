@@ -1,0 +1,3 @@
+Fixed parametrized PEP 695 type aliases (like ``Boxed[int]`` for
+``type Boxed[T] = list[T]``) being skipped entirely during type checking
+(PR by @Cherith1222)

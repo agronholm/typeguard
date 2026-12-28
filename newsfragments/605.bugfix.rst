@@ -1,0 +1,5 @@
+Fixed ``check_argument_types()`` not checking any argument in a module that uses
+``from __future__ import annotations`` (PEP 563): the string annotations from
+``inspect.signature()`` were passed to the checker unresolved, which warned and skipped
+the check
+(PR by @feiiiiii5)
