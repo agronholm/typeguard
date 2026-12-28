@@ -93,8 +93,10 @@ class TypeCheckConfiguration:
     .. attribute:: collection_check_strategy
        :type: CollectionCheckStrategy
 
-         Specifies how thoroughly the contents of collections (list, dict, etc.) are
-         type checked.
+         Controls how many items of a collection are checked. The default only
+         checks the first item. Use ``ALL_ITEMS`` to check every item. The global
+         setting affects instrumented functions. For direct :func:`.check_type`
+         calls, pass ``collection_check_strategy`` to the function itself.
 
          Default: ``FIRST_ITEM``
 

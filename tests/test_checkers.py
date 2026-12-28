@@ -609,7 +609,14 @@ class TestCounter:
     @pytest.mark.parametrize("annotation", [Counter[str], collections.Counter[str]])
     def test_count_sampling(self, annotation):
         value = collections.Counter({"first": 1, "second": "wrong"})
-        assert check_type(value, annotation) is value
+        assert (
+            check_type(
+                value,
+                annotation,
+                collection_check_strategy=CollectionCheckStrategy.FIRST_ITEM,
+            )
+            is value
+        )
         with pytest.raises(
             TypeCheckError, match="value of key 'second'.*is not an instance of int"
         ):
@@ -1408,6 +1415,59 @@ class TestTypedDict:
             check_type({"x": 6, "y": -5}, DummyDict)
 
 
+class TestCollectionCheckStrategy:
+    @pytest.mark.parametrize(
+        "value, annotation",
+        [
+            ([1, "bad"], list[int]),
+            ([1, "bad"], Sequence[int]),
+            ((1, "bad"), Sequence[int]),
+            ({"a": 1, "b": "bad"}, dict[str, int]),
+            (deque([1, "bad"]), Deque[int]),
+            (deque([1, "bad"]), deque[int]),
+            (collections.Counter({"a": 1, "b": "bad"}), Counter[str]),
+            (collections.Counter({"a": 1, "b": "bad"}), collections.Counter[str]),
+        ],
+    )
+    def test_default_and_full_check(self, value, annotation):
+        assert check_type(value, annotation) is value
+        with pytest.raises(TypeCheckError):
+            check_type(
+                value,
+                annotation,
+                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+            )
+
+    def test_global_strategy_and_explicit_override(self, monkeypatch):
+        from typeguard import config
+
+        monkeypatch.setattr(
+            config, "collection_check_strategy", CollectionCheckStrategy.ALL_ITEMS
+        )
+
+        @typechecked
+        def validate(values: list[int]) -> None:
+            pass
+
+        @typechecked(collection_check_strategy=CollectionCheckStrategy.FIRST_ITEM)
+        def sample(values: list[int]) -> None:
+            pass
+
+        values = [1, "bad"]
+        assert check_type(values, list[int]) is values
+        sample(values)
+        with pytest.raises(TypeCheckError, match="item 1"):
+            validate(values)
+
+    def test_default_does_not_visit_later_items(self):
+        class FirstOnly(list):
+            def __iter__(self):
+                yield 1
+                raise AssertionError("inspected more than the first item")
+
+        check_type(FirstOnly([1, 2]), list[int])
+
+
 class TestList:
     def test_bad_type(self):
         pytest.raises(TypeCheckError, check_type, 5, List[int]).match(
@@ -1415,7 +1475,11 @@ class TestList:
         )
 
     def test_first_check_success(self):
-        check_type(["aa", "bb", 1], List[str])
+        check_type(
+            ["aa", "bb", 1],
+            List[str],
+            collection_check_strategy=CollectionCheckStrategy.FIRST_ITEM,
+        )
 
     def test_first_check_empty(self):
         check_type([], List[str])
@@ -1597,13 +1661,21 @@ class TestParametrizedDeque:
         )
 
     def test_first_check_success(self, deque_type):
-        check_type(deque(["aa", "bb", 1]), deque_type[str])
+        check_type(
+            deque(["aa", "bb", 1]),
+            deque_type[str],
+            collection_check_strategy=CollectionCheckStrategy.FIRST_ITEM,
+        )
 
     def test_first_check_empty(self, deque_type):
         check_type(deque(), deque_type[str])
 
     def test_first_check_only_the_first_item(self, deque_type):
-        check_type(deque([1, "bb"]), deque_type[int])
+        check_type(
+            deque([1, "bb"]),
+            deque_type[int],
+            collection_check_strategy=CollectionCheckStrategy.FIRST_ITEM,
+        )
 
     def test_first_check_fail(self, deque_type):
         pytest.raises(TypeCheckError, check_type, deque(["bb"]), deque_type[int]).match(
@@ -1640,7 +1712,11 @@ class TestSequence:
         [pytest.param([1, "bb"], id="list"), pytest.param((1, "bb"), id="tuple")],
     )
     def test_first_check_success(self, value):
-        check_type(value, Sequence[int])
+        check_type(
+            value,
+            Sequence[int],
+            collection_check_strategy=CollectionCheckStrategy.FIRST_ITEM,
+        )
 
     def test_first_check_empty(self):
         check_type([], Sequence[int])
