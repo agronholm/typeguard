@@ -1,10 +1,17 @@
 import asyncio
+import linecache
+import os
 import subprocess
 import sys
+import traceback
+import warnings
 from contextlib import contextmanager
+from importlib import import_module
 from pathlib import Path
 from textwrap import dedent
+from types import ModuleType
 from typing import (
+    Annotated,
     Any,
     AsyncGenerator,
     AsyncIterable,
@@ -14,17 +21,26 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    NoReturn,
 )
 from unittest.mock import Mock
 
 import pytest
 
-from typeguard import TypeCheckError, typechecked
+from typeguard import (
+    InstrumentationWarning,
+    TypeCheckError,
+    TypeHintWarning,
+    check_type,
+    config,
+    install_import_hook,
+    typechecked,
+)
 
 if sys.version_info >= (3, 11):
-    from typing import Self
+    from typing import Never, Self
 else:
-    from typing_extensions import Self
+    from typing_extensions import Never, Self
 
 
 class TestCoroutineFunction:
@@ -208,6 +224,42 @@ class TestGenerator:
 
         foo()
 
+    def test_generator_quoted_annotation(self):
+        @typechecked
+        def genfunc() -> "Generator[int, None, None]":
+            yield 2
+
+        @typechecked
+        def iterable_func() -> "Iterable[int]":
+            yield 3
+
+        @typechecked
+        def iterator_func() -> "Iterator[int]":
+            yield 4
+
+        assert list(genfunc()) == [2]
+        assert list(iterable_func()) == [3]
+        assert list(iterator_func()) == [4]
+
+    def test_bad_yield_quoted_annotation(self):
+        @typechecked
+        def genfunc() -> "Generator[int, str, None]":
+            yield "foo"
+
+        @typechecked
+        def iterable_func() -> "Iterable[int]":
+            yield "foo"
+
+        @typechecked
+        def iterator_func() -> "Iterator[int]":
+            yield "foo"
+
+        for func in (genfunc, iterable_func, iterator_func):
+            with pytest.raises(TypeCheckError) as exc:
+                next(func())
+
+            exc.match(r"the yielded value \(str\) is not an instance of int")
+
 
 class TestAsyncGenerator:
     def test_async_generator_bare(self):
@@ -362,6 +414,40 @@ class TestAsyncGenerator:
         aiterator = asyncgen.__aiter__()
         exc = pytest.raises(StopIteration, aiterator.__anext__().send, None)
         assert exc.value.value == 1
+
+    def test_async_bad_yield_quoted_annotation(self):
+        @typechecked
+        async def genfunc() -> "AsyncGenerator[int, None]":
+            yield "foo"
+
+        @typechecked
+        async def iterable_func() -> "AsyncIterable[int]":
+            yield "foo"
+
+        @typechecked
+        async def iterator_func() -> "AsyncIterator[int]":
+            yield "foo"
+
+        for func in (genfunc, iterable_func, iterator_func):
+            with pytest.raises(TypeCheckError) as exc:
+                next(func().__anext__().__await__())
+
+            exc.match(r"the yielded value \(str\) is not an instance of int")
+
+
+def test_unresolvable_quoted_return_annotation_location():
+    # An error evaluating a quoted return annotation of an ordinary function must
+    # point at the annotation's own line, not at line 1
+    expected_lineno = sys._getframe().f_lineno + 3
+
+    @typechecked
+    def func() -> "Undefined":  # noqa: F821
+        return 1
+
+    with pytest.raises(NameError) as exc:
+        func()
+
+    assert traceback.extract_tb(exc.value.__traceback__)[-1].lineno == expected_lineno
 
 
 class TestSelf:
@@ -634,16 +720,29 @@ def test_existing_method_decorator():
 
 
 @pytest.mark.parametrize(
-    "flags, expected_return_code",
+    "flags, disable, expected_return_code",
     [
-        pytest.param([], 1, id="debug"),
-        pytest.param(["-O"], 0, id="O"),
-        pytest.param(["-OO"], 0, id="OO"),
+        pytest.param([], None, 1, id="unset"),
+        pytest.param([], "", 1, id="empty"),
+        pytest.param([], "0", 1, id="zero"),
+        pytest.param([], "false", 1, id="false"),
+        pytest.param([], "true", 1, id="true"),
+        pytest.param([], "1", 0, id="disabled"),
+        pytest.param(["-O"], None, 0, id="O"),
+        pytest.param(["-O"], "0", 0, id="O-with-zero"),
+        pytest.param(["-OO"], None, 0, id="OO"),
     ],
 )
-def test_typechecked_disabled_in_optimized_mode(
-    tmp_path: Path, flags: List[str], expected_return_code: int
+def test_typechecked_disabled(
+    tmp_path: Path, flags: List[str], disable: str | None, expected_return_code: int
 ):
+    env = os.environ.copy()
+    env.pop("PYTHONOPTIMIZE", None)
+    if disable is None:
+        env.pop("TYPEGUARD_DISABLE", None)
+    else:
+        env["TYPEGUARD_DISABLE"] = disable
+
     code = dedent(
         """
         from typeguard import typechecked
@@ -658,13 +757,34 @@ def test_typechecked_disabled_in_optimized_mode(
     script_path = tmp_path / "code.py"
     script_path.write_text(code)
     process = subprocess.run(
-        [sys.executable, *flags, str(script_path)], capture_output=True, check=False
+        [sys.executable, *flags, str(script_path)],
+        env=env,
+        capture_output=True,
+        check=False,
     )
     assert process.returncode == expected_return_code
     if process.returncode == 1:
         assert process.stderr.strip().endswith(
             b'typeguard.TypeCheckError: argument "x" (str) is not an instance of int'
         )
+
+
+def test_disable_only_affects_new_decorations(monkeypatch):
+    @typechecked
+    def before(x: int) -> None:
+        pass
+
+    monkeypatch.setenv("TYPEGUARD_DISABLE", "1")
+
+    @typechecked()
+    def after(x: int) -> None:
+        pass
+
+    after("a")
+    with pytest.raises(TypeCheckError):
+        before("a")
+    with pytest.raises(TypeCheckError):
+        check_type("a", int)
 
 
 def test_reference_imported_name_from_method() -> None:
@@ -785,3 +905,432 @@ class TestAssignmentExpression:
             match=r"value assigned to x \(str\) is not an instance of int",
         ):
             foo()
+
+
+def test_annotated_any():
+    @typechecked
+    def foo(x: Annotated[Any, "meta"]) -> Annotated[Any, "meta"]:
+        return x
+
+    assert foo(123) == 123
+    assert foo("abc") == "abc"
+
+
+class TestNestedNever:
+    def test_nested_never_typechecked_functions(self):
+        @typechecked
+        def take_list(x: list[Never]) -> None:
+            pass
+
+        @typechecked
+        def take_union(x: Never | int) -> int:  # noqa: RUF020
+            return x  # type: ignore[return-value]
+
+        take_list([])
+        assert take_union(5) == 5
+
+        with pytest.raises(TypeCheckError, match=r"is not compatible with"):
+            take_list([1])  # type: ignore[list-item]
+
+        with pytest.raises(
+            TypeCheckError, match=r"did not match any element in the union"
+        ):
+            take_union("bad")  # type: ignore[arg-type]
+
+    def test_bare_never_fail_callback_invoked_once(self, monkeypatch):
+        recorded: list[TypeCheckError] = []
+
+        @typechecked
+        def bad(x: NoReturn) -> Never:
+            return x
+
+        monkeypatch.setattr(
+            config, "typecheck_fail_callback", lambda exc, memo: recorded.append(exc)
+        )
+        assert bad(42) == 42  # type: ignore[arg-type]
+        assert len(recorded) == 2
+        assert "never to be called" in str(recorded[0])
+        assert "never to return" in str(recorded[1])
+
+
+def test_typechecked_linecache_without_module_file(monkeypatch):
+    # Regression test for #521 (Colab / IPython cells in __main__ without __file__)
+    source = dedent(
+        """\
+        from typeguard import typechecked
+
+        @typechecked
+        def greet(name: str) -> str:
+            return f"Hello, {name}"
+
+        @typechecked
+        class Greeter:
+            def greet(self, name: str) -> str:
+                return f"Hi, {name}"
+        """
+    )
+    filename = "<ipython-input-1-e7fbb6fa91a6>"
+    main_mod = ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main_mod)
+    monkeypatch.setitem(
+        linecache.cache,
+        filename,
+        (len(source), None, source.splitlines(keepends=True), filename),
+    )
+
+    exec(compile(source, filename, "exec"), main_mod.__dict__)  # noqa: S102
+
+    assert main_mod.greet("world") == "Hello, world"
+    with pytest.raises(
+        TypeCheckError, match=r'argument "name" \(int\) is not an instance of str'
+    ):
+        main_mod.greet(123)
+
+    greeter = main_mod.Greeter()
+    assert greeter.greet("world") == "Hi, world"
+    with pytest.raises(
+        TypeCheckError, match=r'argument "name" \(int\) is not an instance of str'
+    ):
+        greeter.greet(123)
+
+
+def test_typechecked_file_backed_without_module_file(monkeypatch, tmp_path):
+    # Modern IPython / Jupyter cells write temp files while __main__ lacks __file__
+    source = dedent(
+        """\
+        from typeguard import typechecked
+
+        @typechecked
+        def greet(name: str) -> str:
+            return f"Hello, {name}"
+        """
+    )
+    cell_file = tmp_path / "ipykernel_cell.py"
+    cell_file.write_text(source, encoding="utf-8")
+    filename = str(cell_file)
+    main_mod = ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main_mod)
+
+    try:
+        exec(compile(source, filename, "exec"), main_mod.__dict__)  # noqa: S102
+    finally:
+        linecache.cache.pop(filename, None)
+
+    assert main_mod.greet("world") == "Hello, world"
+    with pytest.raises(
+        TypeCheckError, match=r'argument "name" \(int\) is not an instance of str'
+    ):
+        main_mod.greet(123)
+
+
+def test_typechecked_missing_source_warns(monkeypatch):
+    source = dedent(
+        """\
+        from typeguard import typechecked
+
+        @typechecked
+        def greet(name: str) -> str:
+            return f"Hello, {name}"
+        """
+    )
+    main_mod = ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main_mod)
+
+    with pytest.warns(InstrumentationWarning, match="cannot retrieve source code"):
+        exec(compile(source, "<unavailable>", "exec"), main_mod.__dict__)  # noqa: S102
+
+    assert main_mod.greet(123) == "Hello, 123"
+
+
+class TestInjectedNameCollisions:
+    """Regression tests for https://github.com/agronholm/typeguard/issues/618.
+
+    The instrumented functions live in throwaway modules because the name
+    collisions only manifest for module level functions.
+    """
+
+    @staticmethod
+    def import_module(tmp_path, monkeypatch, name: str, source: str):
+        (tmp_path / f"{name}.py").write_text(
+            "from typeguard import typechecked\n\n" + source
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+        return __import__(name)
+
+    def test_unread_parameter_named_memo(self, tmp_path, monkeypatch):
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_unread_memo",
+            "@typechecked\ndef foo(memo: int) -> None:\n    pass\n",
+        )
+        module.foo(5)
+
+    def test_except_alias_named_memo(self, tmp_path, monkeypatch):
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_except_memo",
+            "@typechecked\n"
+            "def foo(x: int) -> int:\n"
+            "    try:\n"
+            "        raise ValueError\n"
+            "    except ValueError as memo:\n"
+            "        pass\n"
+            "    return x\n",
+        )
+        assert module.foo(1) == 1
+
+    def test_match_capture_named_memo(self, tmp_path, monkeypatch):
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_match_memo",
+            "@typechecked\n"
+            "def foo(x: int) -> int:\n"
+            "    match x:\n"
+            "        case memo:\n"
+            "            pass\n"
+            '    return "not an int"\n',
+        )
+        with pytest.raises(
+            TypeCheckError, match=r"the return value \(str\) is not an instance of int"
+        ):
+            module.foo(1)
+
+    def test_global_named_memo(self, tmp_path, monkeypatch):
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_global_memo",
+            "@typechecked\ndef foo(x: int) -> int:\n    global memo\n    return x\n",
+        )
+        assert module.foo(3) == 3
+
+    def test_parameter_named_locals(self, tmp_path, monkeypatch):
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_param_locals",
+            "@typechecked\ndef foo(x: int, locals=None) -> int:\n    return x\n",
+        )
+        assert module.foo(1) == 1
+
+    def test_parameter_named_tuple(self, tmp_path, monkeypatch):
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_param_tuple",
+            "@typechecked\ndef foo(*args: int, tuple=None) -> None:\n    pass\n",
+        )
+        module.foo(1, 2)
+
+    def test_nested_function_name_not_shadowed(self, tmp_path, monkeypatch):
+        # "memo" only exists via the wildcard import, so the instrumentation
+        # cannot see it being bound anywhere in this module.
+        (tmp_path / "star_provider.py").write_text(
+            "class _StarMemo:\n"
+            "    def __getitem__(self, item):\n"
+            '        return "star-memo-result"\n\n\n'
+            "memo = _StarMemo()\n"
+            '__all__ = ["memo"]\n'
+        )
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_nested_star",
+            "from star_provider import *\n\n\n"
+            "@typechecked\n"
+            "def foo(x: int) -> object:\n"
+            "    def inner() -> object:\n"
+            "        return memo[0]\n"
+            "    return inner()\n",
+        )
+        assert module.foo(1) == "star-memo-result"
+
+    def test_string_annotation_name_not_shadowed(self, tmp_path, monkeypatch):
+        (tmp_path / "star_provider2.py").write_text(
+            'class memo:\n    pass\n\n\n__all__ = ["memo"]\n'
+        )
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_string_anno",
+            "from star_provider2 import *\n\n\n"
+            '@typechecked\ndef foo(x: "memo") -> object:\n    return x\n',
+        )
+        assert isinstance(module.foo(module.memo()), module.memo)
+        with pytest.raises(TypeCheckError):
+            module.foo(5)
+
+    def test_forward_reference_not_shadowed_by_injected_import(
+        self, tmp_path, monkeypatch
+    ):
+        # The alias lives in another module where TypeCheckMemo means int;
+        # the name must not be resolved against the injected import.
+        (tmp_path / "alias_provider.py").write_text(
+            "from typing import List\n\n"
+            "TypeCheckMemo = int\n"
+            'Alias = List["TypeCheckMemo"]\n'
+        )
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "alias_consumer",
+            "from alias_provider import Alias\n\n\n"
+            "@typechecked\n"
+            "def foo(x: Alias) -> None:\n"
+            "    pass\n",
+        )
+        # The forward reference can no longer be resolved from this module,
+        # but it must not be resolved against typeguard's own TypeCheckMemo
+        # either (which would reject the perfectly valid [1, 2] argument).
+        with pytest.warns(
+            TypeHintWarning, match="Cannot resolve forward reference 'TypeCheckMemo'"
+        ):
+            module.foo([1, 2])
+
+    def test_module_level_tuple_shadowing(self, tmp_path, monkeypatch):
+        # A module level name shadowing a builtin called by the injected
+        # code must not break the check (previously: TypeError from
+        # `tuple[int, ...]` resolving to the module level `tuple = 123`).
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_module_tuple",
+            "tuple = 123\n\n\n"
+            "@typechecked\n"
+            "def mod_fn(*args: int) -> None:\n"
+            "    pass\n",
+        )
+        module.mod_fn(1, 2)
+        with pytest.raises(TypeCheckError, match=r"is not an instance of int"):
+            module.mod_fn("a")
+
+    def test_module_level_tuple_shadowing_after_function(self, tmp_path, monkeypatch):
+        # Same as above, but the shadowing assignment comes after the
+        # function definition, so it is only seen via module level collection.
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_module_tuple_after",
+            "@typechecked\n"
+            "def mod_fn(*args: int) -> None:\n"
+            "    pass\n\n\n"
+            "tuple = 123\n",
+        )
+        module.mod_fn(1, 2)
+        with pytest.raises(TypeCheckError, match=r"is not an instance of int"):
+            module.mod_fn("a")
+
+    def test_enclosing_scope_tuple_shadowing(self, tmp_path, monkeypatch):
+        # A builtin shadowed in an enclosing function must not break the
+        # injected code of a nested instrumented function (previously the
+        # raw `Name("tuple")` became a free variable and tripped
+        # `assert f.__closure__` in `_decorators.py`).
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_enclosing_tuple",
+            "def outer():\n"
+            "    tuple = 123\n\n"
+            "    @typechecked\n"
+            "    def inner(*args: int) -> None:\n"
+            "        pass\n\n"
+            "    return inner\n",
+        )
+        inner = module.outer()
+        inner(1, 2)
+        with pytest.raises(TypeCheckError, match=r"is not an instance of int"):
+            inner("a")
+
+    def test_module_level_globals_locals_shadowing(self, tmp_path, monkeypatch):
+        # The injected memo construction calls `globals()` and `locals()`,
+        # which must resolve to the real builtins even when the module
+        # shadows those names.
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_module_globals_locals",
+            "globals = 123\n"
+            "locals = 456\n\n\n"
+            "@typechecked\n"
+            "def foo(x: int) -> int:\n"
+            "    return x\n",
+        )
+        assert module.foo(1) == 1
+        with pytest.raises(TypeCheckError, match=r"is not an instance of int"):
+            module.foo("a")
+
+    def test_module_level_dict_str_shadowing(self, tmp_path, monkeypatch):
+        # The `**kwargs` annotation is built as `dict[str, ...]` by the
+        # injected code, so module level `dict`/`str` bindings must not
+        # leak into it.
+        module = self.import_module(
+            tmp_path,
+            monkeypatch,
+            "collision_module_dict_str",
+            "dict = 123\n"
+            "str = 456\n\n\n"
+            "@typechecked\n"
+            "def foo(**kwargs: int) -> None:\n"
+            "    pass\n",
+        )
+        module.foo(a=1)
+        with pytest.raises(TypeCheckError, match=r"is not an instance of int"):
+            module.foo(a="x")
+
+    @staticmethod
+    def import_module_via_hook(tmp_path, monkeypatch, name: str, source: str):
+        (tmp_path / f"{name}.py").write_text(source)
+        monkeypatch.syspath_prepend(str(tmp_path))
+        with install_import_hook([name]), warnings.catch_warnings():
+            warnings.filterwarnings("error", module="typeguard")
+            return import_module(name)
+
+    def test_import_hook_module_except_alias_named_typecheckmemo(
+        self, tmp_path, monkeypatch
+    ):
+        # Module level instrumentation injects the `TypeCheckMemo` import at
+        # module level; a module level `except ... as TypeCheckMemo` clears
+        # that name after the `except` block, so the import must be aliased
+        # (previously: NameError inside instrumented functions).
+        name = "collision_hook_except_memo"
+        try:
+            module = self.import_module_via_hook(
+                tmp_path,
+                monkeypatch,
+                name,
+                "try:\n"
+                "    raise ValueError\n"
+                "except ValueError as TypeCheckMemo:\n"
+                "    pass\n\n\n"
+                "def foo(x: int) -> int:\n"
+                "    return x\n",
+            )
+            assert module.foo(1) == 1
+        finally:
+            sys.modules.pop(name, None)
+
+    def test_import_hook_module_match_binding_named_typecheckmemo(
+        self, tmp_path, monkeypatch
+    ):
+        # Same as above, but the module level binding comes from a `match`
+        # capture, which would otherwise shadow the injected import with the
+        # matched value (previously: TypeError calling it).
+        name = "collision_hook_match_memo"
+        try:
+            module = self.import_module_via_hook(
+                tmp_path,
+                monkeypatch,
+                name,
+                "match 1:\n"
+                "    case TypeCheckMemo:\n"
+                "        pass\n\n\n"
+                "def foo(x: int) -> int:\n"
+                "    return x\n",
+            )
+            assert module.TypeCheckMemo == 1
+            assert module.foo(1) == 1
+        finally:
+            sys.modules.pop(name, None)

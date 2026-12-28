@@ -34,11 +34,41 @@ external sources::
         phone: str
         address: str
 
-     with open("people.json") as f:
+    with open("people.json") as f:
         people = check_type(json.load(f), List[Person])
 
 With this code, static type checkers will recognize the type of ``people`` to be
 ``List[Person]``.
+
+By default, the error message only mentions the type of the value that failed the
+check (like ``int is not an instance of str``). If you're checking several values in a
+row, you can pass ``argname`` to make it clear which one failed::
+
+    settings = {"host": "localhost", "timeout": "30"}
+    expected_types = {"host": str, "timeout": int}
+    for key, expected_type in expected_types.items():
+        # Raises TypeCheckError: settings['timeout'] (str) is not an instance of int
+        check_type(settings[key], expected_type, argname=f"settings[{key!r}]")
+
+Excluding booleans from numeric values
+---------------------------------------
+
+Python treats ``bool`` as a subclass of ``int``. Typeguard accepts booleans for
+``int``, ``float`` and ``complex`` by default. To reject booleans for a particular
+value, mark that numeric annotation with :class:`NoBool`::
+
+    from typing import Annotated
+
+    from typeguard import NoBool, check_type
+
+    Count = Annotated[int, NoBool]
+    check_type(0, Count)      # Accepted
+    check_type(False, Count)  # Raises TypeCheckError
+
+The same annotation works with :func:`@typechecked <typechecked>`. To check the
+elements of a list, annotate the element type (``list[Count]``). The marker does
+not change static typing. For example, an integer still satisfies
+``Annotated[float, NoBool]``.
 
 Using the decorator
 -------------------
@@ -173,11 +203,16 @@ annotations, undoing any quotations in them (and the effects of
 variables containing forward references, or type aliases likewise containing forward
 references.
 
+Quoted references inside ``Callable`` annotations stay quoted during instrumentation.
+Callable checks inspect the signature's shape, so the referenced types can be defined later.
+
 To facilitate the use of types only available to static type checkers, Typeguard
-recognizes module-level imports guarded by ``if typing.TYPE_CHECKING:`` or
-``if TYPE_CHECKING:`` (add the appropriate :mod:`typing` imports). Imports made within
-such blocks on the module level will be replaced in calls to internal type checking
-functions with :data:`~typing.Any`.
+recognizes module-level ``if typing.TYPE_CHECKING:`` or ``if TYPE_CHECKING:`` blocks
+(with :data:`~typing.TYPE_CHECKING` imported from :mod:`typing` or
+``typing_extensions``). Names imported or defined within such blocks on the module
+level will be replaced in calls to internal type checking functions with
+:data:`~typing.Any`, unless also bound unconditionally at module level (including in
+the ``else`` branch).
 
 Using the pytest plugin
 -----------------------
@@ -246,7 +281,7 @@ For example, the following snippet will only import the decorator during a pytes
         from typing import TypeVar
         _T = TypeVar("_T")
 
-        def typechecked(target: _T, **kwargs) -> _T:
+        def typechecked(target: _T | None = None, **kwargs) -> _T:
             return target if target else typechecked
 
 .. _pytest: https://docs.pytest.org/
@@ -270,8 +305,15 @@ skip the checks::
     def my_suppressed_function(x: int) -> None:
         ...
 
-Suppression state is tracked globally. Suppression ends only when all the context
-managers have exited and all calls to decorated functions have returned.
+Suppression applies to the current execution context. Nested scopes restore the
+previous state on exit, including when an exception is raised. Other running
+tasks keep their own state. A new asyncio task normally inherits a copy of the
+context at creation, so a task created inside a suppressed scope inherits that
+suppression even if it runs after the scope exits.
+
+For a decorated coroutine, checks are suppressed while it runs, including across
+awaits. A decorated generator or asynchronous generator suppresses checks while
+it runs a step, including cleanup. Checks in the caller resume between yields.
 
 Permanently suppressing type checks for selected functions
 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -299,13 +341,15 @@ when the containing module is instrumented by the import hook::
 Suppressing the ``@typechecked`` decorator in production
 --------------------------------------------------------
 
-If you're using the :func:`@typechecked <typechecked>` decorator to gradually introduce
-run-time type checks to your code base, you can disable the checks in production by
-running Python in optimized mode (as opposed to debug mode which is the default mode).
-You can do this by either starting Python with the ``-O`` or ``-OO`` option, or by
-setting the PYTHONOPTIMIZE_ environment variable. This will cause
-:func:`@typechecked <typechecked>` to become a no-op when the import hook is not being
-used to instrument the code.
+To disable :func:`@typechecked <typechecked>` without turning off Python assertions,
+set the environment variable ``TYPEGUARD_DISABLE=1`` before importing the decorated
+code. Only the exact value ``1`` disables the decorator. Empty values, ``0`` and
+``false`` leave it enabled. Changing this variable does not affect functions or
+classes that have already been decorated.
+
+Running Python in optimized mode (``-O``, ``-OO`` or the PYTHONOPTIMIZE_ environment
+variable) also disables the decorator, regardless of ``TYPEGUARD_DISABLE``.
+Neither setting disables :func:`check_type` or instrumentation by the import hook.
 
 .. _PYTHONOPTIMIZE: https://docs.python.org/3/using/cmdline.html#envvar-PYTHONOPTIMIZE
 
@@ -319,3 +363,20 @@ which you can check to find the reason for the unexpected behavior.
 
 If you're using the pytest plugin, you can also pass the
 ``--typeguard-debug-instrumentation`` and ``-s`` flags together for the same effect.
+
+Warning about unchecked types
+-----------------------------
+
+Typeguard cannot check annotations that refer to names which are only available during
+static type checking (typically something imported inside an ``if TYPE_CHECKING:``
+block). When this happens, the corresponding type check is silently omitted from the
+instrumented code.
+
+If you want to be told about these skipped checks, set the
+``typeguard.config.warn_on_unchecked_types`` flag to ``True``. Typeguard will then emit
+an :class:`~.InstrumentationWarning` for each such skipped check, which helps explain
+why a value you expected to be checked was left unchecked. This option is disabled by
+default and is independent of ``debug_instrumentation``.
+
+If you're using the pytest plugin, you can pass the
+``--typeguard-warn-on-unchecked-types`` flag for the same effect.
