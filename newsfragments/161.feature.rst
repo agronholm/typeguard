@@ -1,0 +1,1 @@
+Added optional type checking for generated dataclass initializers.

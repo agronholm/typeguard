@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import inspect
 import linecache
 import os
@@ -29,6 +30,7 @@ from typing import (
 )
 from warnings import warn
 
+from . import _suppression
 from ._config import CollectionCheckStrategy, ForwardRefPolicy, global_config
 from ._exceptions import InstrumentationWarning
 from ._functions import (
@@ -329,6 +331,93 @@ def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionTyp
     return new_function
 
 
+def _dataclass_init(
+    *, check_dataclass_init: bool, **overrides: Any
+) -> Callable[[type], type]:
+    """Wrap the generated initializer, which has no source for AST rewriting."""
+
+    def apply(cls: type) -> type:
+        if not check_dataclass_init:
+            return cls
+
+        if not dataclasses.is_dataclass(cls):
+            raise TypeError("apply @typechecked above @dataclass")
+
+        init = vars(cls).get("__init__")
+        if not isfunction(init) or init.__code__.co_filename != "<string>":
+            raise TypeError("check_dataclass_init requires a generated initializer")
+
+        sig = signature(init)
+        receiver = next(iter(sig.parameters))
+        fields = dataclasses.fields(cls)
+        init_vars = set(sig.parameters).difference(field.name for field in fields)
+        init_vars.discard(receiver)
+        factories = {
+            field.name
+            for field in fields
+            if field.init and field.default_factory is not dataclasses.MISSING
+        }
+
+        @wraps(init)
+        def wrapper(*args: Any, **kwargs: Any) -> None:
+            if _suppression.is_suppressed():
+                init(*args, **kwargs)
+                return
+
+            bound = sig.bind(*args, **kwargs)
+            instance = bound.arguments[receiver]
+            deferred = factories.difference(bound.arguments)
+            bound.apply_defaults()
+            config = (
+                dataclasses.replace(global_config, **overrides)
+                if overrides
+                else global_config
+            )
+            memo = TypeCheckMemo(
+                init.__globals__,
+                {**vars(cls), cls.__name__: cls},
+                self_type=type(instance),
+                config=config,
+            )
+            # On Python 3.10, typing.ForwardRef rejects InitVar instances.
+            # Unwrap those before passing them to the regular argument checker.
+            init_annotations: dict[str, Any] = {}
+            if init_vars:
+                try:
+                    init_annotations = inspect.get_annotations(
+                        init, globals=memo.globals, locals=memo.locals, eval_str=True
+                    )
+                except NameError:
+                    # Defer unresolved names to the configured forward reference policy.
+                    pass
+
+            arguments: dict[str, tuple[Any, Any]] = {}
+            for name, value in bound.arguments.items():
+                if name != receiver and name not in deferred:
+                    annotation = init_annotations.get(
+                        name, sig.parameters[name].annotation
+                    )
+                    if isinstance(annotation, dataclasses.InitVar):
+                        annotation = annotation.type
+                    arguments[name] = (value, annotation)
+
+            check_argument_types_internal(init.__qualname__, arguments, memo)
+            init(*args, **kwargs)
+            # Never invoke a factory twice or compare its sentinel to the field type.
+            if deferred:
+                generated = {
+                    name: (getattr(instance, name), sig.parameters[name].annotation)
+                    for name in sig.parameters
+                    if name in deferred
+                }
+                check_argument_types_internal(init.__qualname__, generated, memo)
+
+        cls.__init__ = wrapper  # type: ignore[method-assign]
+        return cls
+
+    return apply
+
+
 # Keep the target-taking overload first: some static analyzers (e.g. PyCharm 2026.1)
 # resolve a bare @typechecked against the first overload, and would otherwise report
 # every argument of the decorated function as unexpected (#553)
@@ -345,6 +434,7 @@ def typechecked(
     debug_instrumentation: bool | Unset = unset,
     warn_on_unchecked_types: bool | Unset = unset,
     check_generic_bases: bool | Unset = unset,
+    check_dataclass_init: bool = False,
 ) -> Callable[[T_CallableOrType], T_CallableOrType]: ...
 
 
@@ -357,6 +447,7 @@ def typechecked(
     debug_instrumentation: bool | Unset = unset,
     warn_on_unchecked_types: bool | Unset = unset,
     check_generic_bases: bool | Unset = unset,
+    check_dataclass_init: bool = False,
 ) -> Any:
     """
     Instrument the target function to perform run-time type checking.
@@ -393,6 +484,8 @@ def typechecked(
         :attr:`.TypeCheckConfiguration.debug_instrumentation`
     :param warn_on_unchecked_types: override for
         :attr:`.TypeCheckConfiguration.warn_on_unchecked_types`
+    :param check_dataclass_init: check the initializer generated by
+        :func:`dataclasses.dataclass` when decorating a class
     :param check_generic_bases: override for
         :attr:`.TypeCheckConfiguration.check_generic_bases`
 
@@ -406,13 +499,32 @@ def typechecked(
             debug_instrumentation=debug_instrumentation,
             warn_on_unchecked_types=warn_on_unchecked_types,
             check_generic_bases=check_generic_bases,
+            check_dataclass_init=check_dataclass_init,
         )
 
     if not __debug__ or os.environ.get("TYPEGUARD_DISABLE") == "1":
         return target
 
     if isclass(target):
+        if check_dataclass_init:
+            options = {
+                "forward_ref_policy": forward_ref_policy,
+                "typecheck_fail_callback": typecheck_fail_callback,
+                "collection_check_strategy": collection_check_strategy,
+                "debug_instrumentation": debug_instrumentation,
+                "warn_on_unchecked_types": warn_on_unchecked_types,
+                "check_generic_bases": check_generic_bases,
+            }
+            _dataclass_init(
+                check_dataclass_init=True,
+                **{
+                    name: value for name, value in options.items() if value is not unset
+                },
+            )(target)
+
         for key, attr in target.__dict__.items():
+            if check_dataclass_init and key == "__init__":
+                continue
             if is_method_of(attr, target):
                 retval = instrument(attr, owner=target)
                 if isfunction(retval):
@@ -435,6 +547,9 @@ def typechecked(
                 setattr(target, key, attr.__class__(**kwargs))
 
         return target
+
+    if check_dataclass_init:
+        raise TypeError("check_dataclass_init requires a dataclass")
 
     # Find either the first Python wrapper or the actual function
     wrapper_class: type[classmethod[Any, Any, Any] | staticmethod[Any, Any]] | None

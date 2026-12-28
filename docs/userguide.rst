@@ -186,6 +186,37 @@ Here's how to use them::
    may no longer be around anymore, as it is only bound to the closure of the enclosing function.
    For this reason, it is recommended to use ``@typechecked`` instead for nested functions.
 
+Checking dataclass initializers
+-------------------------------
+
+Use ``check_dataclass_init=True`` above ``@dataclass`` to check the arguments
+of a generated initializer. For example::
+
+    from dataclasses import dataclass
+
+    from typeguard import typechecked
+
+    @typechecked(check_dataclass_init=True)
+    @dataclass
+    class Product:
+        name: str
+        quantity: int = 1
+
+    Product("tea")     # Accepted
+    Product("tea", 2)  # Accepted
+    Product("tea", "two")  # Raises TypeCheckError
+
+The option is off by default. Explicit arguments and ordinary defaults are
+checked before initialization, including ``InitVar`` arguments. When a field
+uses a default factory and the caller omits it, its value is checked **after**
+initialization, including ``__post_init__``. Any side effects have already
+happened at this point. Each factory still runs only once.
+
+This requires a generated initializer. Decorate handwritten initializers with
+``@typechecked`` directly. The option does not monitor later assignments or
+fields excluded from the initializer.
+
+
 Checking generic base classes
 -----------------------------
 

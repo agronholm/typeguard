@@ -1318,14 +1318,25 @@ class TypeguardTransformer(NodeTransformer):
 
             for decorator in node.decorator_list.copy():
                 if self._memo.name_matches(decorator, "typeguard.typechecked"):
-                    # Remove the decorator to prevent duplicate instrumentation
-                    node.decorator_list.remove(decorator)
-
-                    # Store any configuration overrides
-                    if isinstance(decorator, Call) and decorator.keywords:
-                        self._memo.configuration_overrides.update(
-                            {kw.arg: kw.value for kw in decorator.keywords if kw.arg}
+                    options = (
+                        {kw.arg: kw.value for kw in decorator.keywords if kw.arg}
+                        if isinstance(decorator, Call)
+                        else {}
+                    )
+                    # Under the import hook the class decorator still needs to
+                    # wrap a generated initializer after dataclass has run.
+                    if (
+                        options.pop("check_dataclass_init", None) is not None
+                        and self._target_path is None
+                        and isinstance(decorator, Call)
+                    ):
+                        decorator.func = self._get_import(
+                            "typeguard._decorators", "_dataclass_init"
                         )
+                    else:
+                        node.decorator_list.remove(decorator)
+
+                    self._memo.configuration_overrides.update(options)
 
             self.generic_visit(node)
             return node
@@ -1379,7 +1390,9 @@ class TypeguardTransformer(NodeTransformer):
                         # Store any configuration overrides
                         if isinstance(decorator, Call) and decorator.keywords:
                             self._memo.configuration_overrides = {
-                                kw.arg: kw.value for kw in decorator.keywords if kw.arg
+                                kw.arg: kw.value
+                                for kw in decorator.keywords
+                                if kw.arg and kw.arg != "check_dataclass_init"
                             }
 
                 if self.target_lineno == first_lineno:
