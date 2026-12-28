@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import ast
 import builtins
+import sys
 import typing
 from ast import (
     AST,
     Add,
     AnnAssign,
     Assign,
+    AsyncFor,
     AsyncFunctionDef,
+    AsyncWith,
     Attribute,
     AugAssign,
     BinOp,
@@ -23,13 +26,16 @@ from ast import (
     Expr,
     Expression,
     FloorDiv,
+    For,
     FunctionDef,
     If,
+    IfExp,
     Import,
     ImportFrom,
     List,
     Load,
     LShift,
+    Match,
     MatMult,
     Mod,
     Module,
@@ -46,7 +52,10 @@ from ast import (
     Store,
     Sub,
     Subscript,
+    Try,
     Tuple,
+    While,
+    With,
     Yield,
     YieldFrom,
     alias,
@@ -54,6 +63,7 @@ from ast import (
     expr,
     fix_missing_locations,
     keyword,
+    unparse,
     walk,
 )
 from collections import defaultdict
@@ -94,6 +104,10 @@ literal_names = (
 annotated_names = (
     "typing.Annotated",
     "typing_extensions.Annotated",
+)
+typechecking_names = (
+    "typing.TYPE_CHECKING",
+    "typing_extensions.TYPE_CHECKING",
 )
 ignore_decorators = (
     "typing.no_type_check",
@@ -138,6 +152,7 @@ class TransformMemo:
     should_instrument: bool = field(init=False, default=True)
     variable_annotations: dict[str, expr] = field(init=False, default_factory=dict)
     configuration_overrides: dict[str, Any] = field(init=False, default_factory=dict)
+    callable_import: alias | None = field(init=False, default=None)
     code_inject_index: int = field(init=False, default=0)
 
     def __post_init__(self) -> None:
@@ -187,18 +202,27 @@ class TransformMemo:
             expression.value if isinstance(expression, Expr) else expression
         )
 
-        if isinstance(top_expression, Attribute) and isinstance(
-            top_expression.value, Name
-        ):
-            name = top_expression.value.id
-        elif isinstance(top_expression, Name):
-            name = top_expression.id
-        else:
+        path: list[str] = []
+        while isinstance(top_expression, Attribute):
+            path.append(top_expression.attr)
+            top_expression = top_expression.value
+
+        if not isinstance(top_expression, Name):
             return False
+
+        path.append(top_expression.id)
+        path.reverse()
+
+        prefixes: list[str] = []
+        current = path[0]
+        prefixes.append(current)
+        for part in path[1:]:
+            current = f"{current}.{part}"
+            prefixes.append(current)
 
         memo: TransformMemo | None = self
         while memo is not None:
-            if name in memo.ignored_names:
+            if any(prefix in memo.ignored_names for prefix in prefixes):
                 return True
 
             memo = memo.parent
@@ -226,8 +250,11 @@ class TransformMemo:
 
     def insert_imports(self, node: Module | FunctionDef | AsyncFunctionDef) -> None:
         """Insert imports needed by injected code."""
-        if not self.load_names:
-            return
+        if self.callable_import is not None:
+            node.body.insert(
+                self.code_inject_index,
+                ImportFrom("typeguard._functions", [self.callable_import], 0),
+            )
 
         # Insert imports after any "from __future__ ..." imports and any docstring
         for modulename, names in self.load_names.items():
@@ -285,31 +312,160 @@ class TransformMemo:
 
 
 class NameCollector(NodeVisitor):
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        ignore_unbound_annotations: bool = False,
+        memo: TransformMemo | None = None,
+        record_imports: bool = True,
+    ) -> None:
         self.names: set[str] = set()
+        self._ignore_unbound_annotations = ignore_unbound_annotations
+        self._memo = memo
+        self._record_imports = record_imports
+
+    def _spawn_child(self) -> NameCollector:
+        return NameCollector(
+            ignore_unbound_annotations=self._ignore_unbound_annotations,
+            memo=self._memo,
+            record_imports=False,
+        )
+
+    def _collect_target(self, target: expr) -> None:
+        if isinstance(target, Name):
+            self.names.add(target.id)
+        elif isinstance(target, (Tuple, List)):
+            for elt in target.elts:
+                self._collect_target(elt)
+        elif isinstance(target, Starred):
+            self._collect_target(target.value)
 
     def visit_Import(self, node: Import) -> None:
         for name in node.names:
             self.names.add(name.asname or name.name)
+            if self._memo is not None and self._record_imports:
+                self._memo.imported_names[name.asname or name.name] = name.name
 
     def visit_ImportFrom(self, node: ImportFrom) -> None:
         for name in node.names:
-            self.names.add(name.asname or name.name)
+            if name.name == "*":
+                if self._ignore_unbound_annotations:
+                    if node.module == "typing":
+                        imported_names = typing_all
+                    elif node.module == "typing_extensions":
+                        imported_names = typing_extensions_all
+                    else:
+                        continue
+
+                    self.names.update(imported_names)
+                    if self._memo is not None and self._record_imports:
+                        for item in imported_names:
+                            self._memo.imported_names.setdefault(
+                                item, f"{node.module}.{item}"
+                            )
+            else:
+                alias_name = name.asname or name.name
+                self.names.add(alias_name)
+                if self._memo is not None and self._record_imports:
+                    self._memo.imported_names[alias_name] = f"{node.module}.{name.name}"
 
     def visit_Assign(self, node: Assign) -> None:
         for target in node.targets:
-            if isinstance(target, Name):
-                self.names.add(target.id)
+            self._collect_target(target)
+
+    def visit_AnnAssign(self, node: AnnAssign) -> None:
+        if isinstance(node.target, Name) and (
+            node.value is not None or not self._ignore_unbound_annotations
+        ):
+            self.names.add(node.target.id)
 
     def visit_NamedExpr(self, node: NamedExpr) -> Any:
         if isinstance(node.target, Name):
             self.names.add(node.target.id)
 
-    def visit_FunctionDef(self, node: FunctionDef) -> None:
-        pass
+    def visit_FunctionDef(self, node: FunctionDef | AsyncFunctionDef) -> None:
+        self.names.add(node.name)
+
+    def visit_AsyncFunctionDef(self, node: AsyncFunctionDef) -> None:
+        self.names.add(node.name)
 
     def visit_ClassDef(self, node: ClassDef) -> None:
-        pass
+        self.names.add(node.name)
+
+    def visit_If(self, node: If) -> None:
+        if not self._ignore_unbound_annotations:
+            self.generic_visit(node)
+        elif self._memo is not None and self._memo.name_matches(
+            node.test, *typechecking_names
+        ):
+            for stmt in node.orelse:
+                self.visit(stmt)
+        elif node.orelse:
+            body_collector = self._spawn_child()
+            for stmt in node.body:
+                body_collector.visit(stmt)
+            orelse_collector = self._spawn_child()
+            for stmt in node.orelse:
+                orelse_collector.visit(stmt)
+            self.names.update(body_collector.names & orelse_collector.names)
+
+    def _visit_try(self, node: Try) -> None:
+        if not self._ignore_unbound_annotations:
+            self.generic_visit(node)
+            return
+
+        if not node.handlers:
+            for stmt in node.body:
+                self.visit(stmt)
+            for stmt in node.orelse:
+                self.visit(stmt)
+        else:
+            try_collector = self._spawn_child()
+            for stmt in node.body:
+                try_collector.visit(stmt)
+            for stmt in node.orelse:
+                try_collector.visit(stmt)
+
+            common_names = try_collector.names
+            for handler in node.handlers:
+                handler_collector = self._spawn_child()
+                for stmt in handler.body:
+                    handler_collector.visit(stmt)
+                common_names &= handler_collector.names
+
+            self.names.update(common_names)
+
+        for stmt in node.finalbody:
+            self.visit(stmt)
+
+    def visit_Try(self, node: Try) -> None:
+        self._visit_try(node)
+
+    if sys.version_info >= (3, 11):
+
+        def visit_TryStar(self, node: ast.TryStar) -> None:
+            self._visit_try(cast(Try, node))
+
+    def visit_For(self, node: For) -> None:
+        if not self._ignore_unbound_annotations:
+            self.generic_visit(node)
+
+    def visit_AsyncFor(self, node: AsyncFor) -> None:
+        if not self._ignore_unbound_annotations:
+            self.generic_visit(node)
+
+    def visit_While(self, node: While) -> None:
+        if not self._ignore_unbound_annotations:
+            self.generic_visit(node)
+
+    def visit_Match(self, node: Match) -> None:
+        if not self._ignore_unbound_annotations:
+            self.generic_visit(node)
+
+    if sys.version_info >= (3, 12):
+
+        def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
+            self.names.add(node.name.id)
 
 
 class GeneratorDetector(NodeVisitor):
@@ -350,6 +506,7 @@ class AnnotationTransformer(NodeTransformer):
         self.transformer = transformer
         self._memo = transformer._memo
         self._level = 0
+        self._preserve_forward_refs = False
 
     def visit(self, node: AST) -> Any:
         # Don't process Literals
@@ -401,6 +558,48 @@ class AnnotationTransformer(NodeTransformer):
         if self._memo.is_ignored_name(node.value):
             return None
 
+        if (
+            not self._preserve_forward_refs
+            and isinstance(node.slice, Tuple)
+            and self._memo.name_matches(
+                node.value, "typing.Callable", "collections.abc.Callable"
+            )
+            and any(
+                isinstance(item, Constant) and isinstance(item.value, str)
+                for item in walk(node.slice)
+            )
+        ):
+            # Check the actual factory. An imported Callable alias can later be
+            # rebound to a type that checks its type arguments.
+            self._preserve_forward_refs = True
+            try:
+                quoted = self._visit_subscript(deepcopy(node))
+            finally:
+                self._preserve_forward_refs = False
+            ordinary = self._visit_subscript(node)
+            if isinstance(quoted, Subscript) and isinstance(ordinary, expr):
+                if ast.dump(quoted) == ast.dump(ordinary):
+                    return ordinary
+
+                factory_load, factory_store = self.transformer._callable_origin_names()
+                test = Call(
+                    self.transformer._callable_helper,
+                    [NamedExpr(factory_store, node.value)],
+                    [],
+                )
+                quoted = Subscript(factory_load, quoted.slice, Load())
+                if isinstance(ordinary, Subscript):
+                    ordinary = Subscript(factory_load, ordinary.slice, Load())
+                else:
+                    ordinary = factory_load
+
+                return copy_location(IfExp(test, quoted, ordinary), node)
+
+            return ordinary
+
+        return self._visit_subscript(node)
+
+    def _visit_subscript(self, node: Subscript) -> expr | None:
         # The subscript of typing(_extensions).Literal can be any arbitrary string, so
         # don't try to evaluate it as code
         if node.slice:
@@ -457,6 +656,18 @@ class AnnotationTransformer(NodeTransformer):
         return node
 
     def visit_Name(self, node: Name) -> Any:
+        # ``cls`` may be a subclass here, but explicit self-class annotations must
+        # resolve to the class where __new__() was defined. The __class__ closure
+        # provides that binding even while the class is still being constructed.
+        if (
+            isinstance(self._memo.node, FunctionDef)
+            and self._memo.node.name == "__new__"
+            and self._memo.parent is not None
+            and isinstance(self._memo.parent.node, ClassDef)
+            and node.id == self._memo.parent.node.name
+        ):
+            return copy_location(Name("__class__", ctx=Load()), node)
+
         if self._memo.is_ignored_name(node):
             return None
 
@@ -467,7 +678,7 @@ class AnnotationTransformer(NodeTransformer):
         return node
 
     def visit_Constant(self, node: Constant) -> Any:
-        if isinstance(node.value, str):
+        if isinstance(node.value, str) and not self._preserve_forward_refs:
             expression = ast.parse(node.value, mode="eval")
             new_node = self.visit(expression)
             if new_node:
@@ -487,6 +698,19 @@ class TypeguardTransformer(NodeTransformer):
         self.names_used_in_annotations: set[str] = set()
         self.target_node: FunctionDef | AsyncFunctionDef | None = None
         self.target_lineno = target_lineno
+        self._module_runtime_names: set[str] = set()
+        self._callable_origin: tuple[Name, Name] | None = None
+        self._callable_helper = Name("", Load())
+        self._callable_import = alias("_is_callable_annotation")
+
+    def _callable_origin_names(self) -> tuple[Name, Name]:
+        if self._callable_origin is None:
+            self._callable_origin = (Name("", Load()), Name("", Store()))
+
+        # A later star import can overwrite any module-level alias.
+        self._memo.callable_import = self._callable_import
+
+        return self._callable_origin
 
     def generic_visit(self, node: AST) -> AST:
         has_non_empty_body_initially = bool(getattr(node, "body", None))
@@ -526,6 +750,17 @@ class TypeguardTransformer(NodeTransformer):
                 # Extract yield, send and return types where possible from a subscripted
                 # annotation like Generator[int, str, bool]
                 return_annotation = deepcopy(node.returns)
+                if (
+                    detector.contains_yields
+                    and isinstance(return_annotation, Constant)
+                    and isinstance(return_annotation.value, str)
+                ):
+                    # A quoted annotation is a forward reference to the real one
+                    return_annotation = copy_location(
+                        ast.parse(return_annotation.value, mode="eval").body,
+                        return_annotation,
+                    )
+
                 if detector.contains_yields and new_memo.name_matches(
                     return_annotation, *generator_names
                 ):
@@ -590,10 +825,54 @@ class TypeguardTransformer(NodeTransformer):
         self._memo.local_names.add(node.id)
         return node
 
+    def _collect_module_runtime_names(self, node: Module) -> set[str]:
+        collector = NameCollector(
+            ignore_unbound_annotations=True,
+            memo=TransformMemo(node, None, ()),
+        )
+        for stmt in node.body:
+            collector.visit(stmt)
+        return collector.names
+
     def visit_Module(self, node: Module) -> Module:
         self._module_memo = self._memo = TransformMemo(node, None, ())
+        self._module_runtime_names = self._collect_module_runtime_names(node)
         self.generic_visit(node)
         self._module_memo.insert_imports(node)
+
+        if self._callable_origin is not None:
+            # Allocate both names after rewriting annotations. Even a module-level
+            # import can be shadowed by a parameter or local in a nested function.
+            used_names: set[str] = set()
+            for child in walk(node):
+                if isinstance(child, alias):
+                    if child is not self._callable_import:
+                        # An unaliased dotted import binds its top-level package.
+                        used_names.add(child.asname or child.name.partition(".")[0])
+                    continue
+
+                for _, value in ast.iter_fields(child):
+                    if isinstance(value, str):
+                        used_names.add(value)
+                    elif isinstance(value, list):
+                        used_names.update(
+                            item for item in value if isinstance(item, str)
+                        )
+
+            def unused_name(name: str) -> str:
+                while name in used_names:
+                    name += "_"
+
+                return name
+
+            name = unused_name("_typeguard_callable_origin")
+            for reference in self._callable_origin:
+                reference.id = name
+
+            helper = self._callable_import.name
+            self._callable_helper.id = unused_name(helper)
+            if self._callable_helper.id != helper:
+                self._callable_import.asname = self._callable_helper.id
 
         fix_missing_locations(node)
         return node
@@ -732,7 +1011,9 @@ class TypeguardTransformer(NodeTransformer):
                         arg_annotations[arg.arg] = annotation
 
                 if node.args.vararg:
-                    annotation_ = self._convert_annotation(node.args.vararg.annotation)
+                    annotation_ = self._convert_annotation(
+                        deepcopy(node.args.vararg.annotation)
+                    )
                     if annotation_:
                         container = Name("tuple", ctx=Load())
                         subscript_slice = Tuple(
@@ -747,7 +1028,9 @@ class TypeguardTransformer(NodeTransformer):
                         )
 
                 if node.args.kwarg:
-                    annotation_ = self._convert_annotation(node.args.kwarg.annotation)
+                    annotation_ = self._convert_annotation(
+                        deepcopy(node.args.kwarg.annotation)
+                    )
                     if annotation_:
                         container = Name("dict", ctx=Load())
                         subscript_slice = Tuple(
@@ -892,22 +1175,6 @@ class TypeguardTransformer(NodeTransformer):
                 )
 
                 self._memo.insert_imports(node)
-
-                # Special case the __new__() method to create a local alias from the
-                # class name to the first argument (usually "cls")
-                if (
-                    isinstance(node, FunctionDef)
-                    and node.args
-                    and self._memo.parent is not None
-                    and isinstance(self._memo.parent.node, ClassDef)
-                    and node.name == "__new__"
-                ):
-                    first_args_expr = Name(node.args.args[0].arg, ctx=Load())
-                    cls_name = Name(self._memo.parent.node.name, ctx=Store())
-                    node.body.insert(
-                        self._memo.code_inject_index,
-                        Assign([cls_name], first_args_expr),
-                    )
 
                 # Remove any placeholder "pass" at the end
                 if isinstance(node.body[-1], Pass):
@@ -1059,7 +1326,7 @@ class TypeguardTransformer(NodeTransformer):
                 if isinstance(node_target, Name):
                     elts = [node_target]
                     single_target = True
-                elif isinstance(node_target, Tuple):
+                elif isinstance(node_target, (Tuple, List)):
                     elts = node_target.elts
                     single_target = False
                 else:
@@ -1090,6 +1357,12 @@ class TypeguardTransformer(NodeTransformer):
                             check_required = True
                         else:
                             annotations_.append((Constant(name), None))
+                    else:
+                        # A nested unpacking target (e.g. "a, (b, c) = ...") cannot be
+                        # checked, but it still consumes a value, so a placeholder is
+                        # needed to keep the rest of the targets matched up with the
+                        # values they actually receive
+                        annotations_.append((Constant(prefix + unparse(exp)), None))
 
                 preliminary_targets.append(
                     annotations_[0] if single_target else annotations_
@@ -1141,6 +1414,102 @@ class TypeguardTransformer(NodeTransformer):
                 )
 
         return node
+
+    def _binding_checks(self, target: expr) -> list[ast.stmt]:
+        """
+        Build statements that check a previously annotated local name right after it
+        has been natively bound by something other than an assignment expression (a
+        ``for`` or ``with`` target). Unpacking targets are recursed into so that each
+        bound name gets its own check, mirroring how ``visit_Assign`` handles tuple
+        unpacking.
+
+        """
+        if not isinstance(self._memo.node, (FunctionDef, AsyncFunctionDef)):
+            return []
+
+        if isinstance(target, (Tuple, List)):
+            checks: list[ast.stmt] = []
+            for elt in target.elts:
+                checks.extend(self._binding_checks(elt))
+
+            return checks
+        elif isinstance(target, Starred):
+            return self._binding_checks(target.value)
+        elif not isinstance(target, Name):
+            return []
+
+        self._memo.ignored_names.add(target.id)
+        annotation = self._memo.variable_annotations.get(target.id)
+        if annotation is None:
+            return []
+
+        func_name = self._get_import(
+            "typeguard._functions", "check_variable_assignment"
+        )
+        check_call = Call(
+            func_name,
+            [
+                Name(target.id, ctx=Load()),
+                List(
+                    [Tuple([Constant(target.id), annotation], ctx=Load())],
+                    ctx=Load(),
+                ),
+                self._memo.get_memo_name(),
+            ],
+            [],
+        )
+        return [copy_location(Expr(check_call), target)]
+
+    def visit_For(self, node: For | AsyncFor) -> For | AsyncFor:
+        """
+        This injects type checks for previously annotated local names bound by a
+        ``for`` loop's target, run once per iteration right before the loop body.
+
+        Only annotations already recorded before the loop is visited apply -- an
+        annotation written inside the loop body does not retroactively apply to the
+        loop target.
+
+        """
+        checks = self._binding_checks(node.target)
+        self.generic_visit(node)
+        node.body[:0] = checks
+        return node
+
+    visit_AsyncFor = visit_For
+
+    def visit_With(self, node: With | AsyncWith) -> With | AsyncWith:
+        """
+        This injects type checks for previously annotated local names bound by a
+        ``with`` statement's ``as`` targets.
+
+        A ``with a, b:`` statement is equivalent to nesting ``with a:`` and
+        ``with b:``, so each binding's check needs to run, and is allowed to raise,
+        before the next context manager's ``__enter__``/``__aenter__`` is called --
+        otherwise a failed check on ``a`` wouldn't prevent ``b`` from being entered.
+        The statement is therefore rebuilt as a chain of single-item ``with``
+        statements, one per item, with each item's checks inserted at the start of
+        the body it now wraps.
+
+        """
+        item_checks = [
+            self._binding_checks(item.optional_vars) if item.optional_vars else []
+            for item in node.items
+        ]
+        self.generic_visit(node)
+        if not any(item_checks):
+            return node
+
+        body = node.body
+        for item, checks in reversed(list(zip(node.items, item_checks))):
+            nested = copy_location(
+                type(node)(items=[item], body=[*checks, *body], type_comment=None),
+                node,
+            )
+            body = [nested]
+
+        return nested
+
+    visit_AsyncWith = visit_With
 
     def visit_NamedExpr(self, node: NamedExpr) -> Any:
         """This injects a type check into an assignment expression (a := foo())."""
@@ -1229,15 +1598,20 @@ class TypeguardTransformer(NodeTransformer):
         "if typing.TYPE_CHECKING:" block, so that they won't be type checked.
 
         """
-        self.generic_visit(node)
-
-        if (
-            self._memo is self._module_memo
-            and isinstance(node.test, Name)
-            and self._memo.name_matches(node.test, "typing.TYPE_CHECKING")
+        if self._memo is self._module_memo and self._memo.name_matches(
+            node.test, *typechecking_names
         ):
             collector = NameCollector()
-            collector.visit(node)
-            self._memo.ignored_names.update(collector.names)
+            for stmt in node.body:
+                collector.visit(stmt)
 
+            runtime_collector = NameCollector(ignore_unbound_annotations=True)
+            for stmt in node.orelse:
+                runtime_collector.visit(stmt)
+
+            self._memo.ignored_names.update(
+                collector.names - runtime_collector.names - self._module_runtime_names
+            )
+
+        self.generic_visit(node)
         return node
