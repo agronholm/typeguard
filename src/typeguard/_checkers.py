@@ -798,8 +798,22 @@ def check_class(
     else:
         expected_class = args[0]
 
-    if type(expected_class) in type_alias_types:
-        expected_class = expected_class.__value__
+    # Aliases and Annotated can wrap each other. As in check_type_internal,
+    # an alias cycle has no concrete type to check against.
+    seen_aliases: set[Any] | None = None
+    while True:
+        if type(expected_class) in type_alias_types:
+            if seen_aliases is None:
+                seen_aliases = set()
+            elif expected_class in seen_aliases:
+                return
+
+            seen_aliases.add(expected_class)
+            expected_class = expected_class.__value__
+        elif get_origin(expected_class) is Annotated:
+            expected_class = get_args(expected_class)[0]
+        else:
+            break
 
     if expected_class is None:
         expected_class = type(None)

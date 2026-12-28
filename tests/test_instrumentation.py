@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 from pytest import FixtureRequest
 
-from typeguard import TypeCheckError, install_import_hook, suppress_type_checks
+from typeguard import (
+    TypeCheckError,
+    check_type,
+    install_import_hook,
+    suppress_type_checks,
+)
 from typeguard._importhook import OPTIMIZATION
 
 pytestmark = pytest.mark.filterwarnings("error:no type annotations present")
@@ -672,6 +677,13 @@ class TestParametrized:
 
 
 class TestTypeAlias:
+    @pytest.mark.parametrize("name", ["Cyclic", "Indirect"])
+    def test_cyclic_class_alias(self, dummymodule_py312, name):
+        alias = getattr(dummymodule_py312, name)
+        assert check_type(int, type[alias]) is int
+        with pytest.raises(TypeCheckError, match="is not a class"):
+            check_type(1, type[alias])
+
     def test_success(self, dummymodule_py312):
         assert dummymodule_py312.func_using_type_alias([1, 2]) == 1
 
