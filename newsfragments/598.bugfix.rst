@@ -1,2 +1,4 @@
-Fixed two gaps in protocol checking: unannotated ``property`` members of a protocol body were reported as required attributes of every subject, and exceptions raised while reading an attribute or method (e.g. by ``__getattr__`` or a property getter) escaped ``check_type()`` instead of becoming a ``TypeCheckError``
+Fixed protocol checks skipping required properties and leaking exceptions raised
+by attribute or method lookups. Missing properties now cause a ``TypeCheckError``
+without invoking their getters
 (PR by @feiiiiii5)
