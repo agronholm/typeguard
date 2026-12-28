@@ -1,0 +1,1 @@
+Added an opt-in import hook setting to execute module-level type checking blocks in named packages.

@@ -257,6 +257,26 @@ level will be replaced in calls to internal type checking functions with
 :data:`~typing.Any`, unless also bound unconditionally at module level (including in
 the ``else`` branch).
 
+To use those types at runtime, you can opt in for specific packages when
+installing the import hook::
+
+    from typeguard import install_import_hook
+
+    with install_import_hook("myapp", include_type_checking=True):
+        import myapp
+
+This runs the body of direct module-level ``if TYPE_CHECKING`` or
+``if typing.TYPE_CHECKING`` statements instead of their ``else`` branches.
+Explicit imports from ``typing`` and ``typing_extensions`` may use aliases.
+The flag itself stays false. Nested or compound conditions and modules already
+imported are unaffected. This mode compiles the source without reading or
+writing a bytecode cache.
+
+.. warning::
+    Use this only for trusted packages. The entire selected branch runs,
+    including side effects, and imports may encounter missing dependencies
+    or circular references. Install any dependencies the package needs first.
+
 Using the pytest plugin
 -----------------------
 
