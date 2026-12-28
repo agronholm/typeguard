@@ -285,8 +285,15 @@ skip the checks::
     def my_suppressed_function(x: int) -> None:
         ...
 
-Suppression state is tracked globally. Suppression ends only when all the context
-managers have exited and all calls to decorated functions have returned.
+Suppression applies to the current execution context. Nested scopes restore the
+previous state on exit, including when an exception is raised. Other running
+tasks keep their own state. A new asyncio task normally inherits a copy of the
+context at creation, so a task created inside a suppressed scope inherits that
+suppression even if it runs after the scope exits.
+
+For a decorated coroutine, checks are suppressed while it runs, including across
+awaits. A decorated generator or asynchronous generator suppresses checks while
+it runs a step, including cleanup. Checks in the caller resume between yields.
 
 Permanently suppressing type checks for selected functions
 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -314,13 +321,15 @@ when the containing module is instrumented by the import hook::
 Suppressing the ``@typechecked`` decorator in production
 --------------------------------------------------------
 
-If you're using the :func:`@typechecked <typechecked>` decorator to gradually introduce
-run-time type checks to your code base, you can disable the checks in production by
-running Python in optimized mode (as opposed to debug mode which is the default mode).
-You can do this by either starting Python with the ``-O`` or ``-OO`` option, or setting
-any of the PYTHONOPTIMIZE_ or TYPEGUARD_DISABLE environment variables. This will cause
-:func:`@typechecked <typechecked>` to become a no-op when the import hook is not being
-used to instrument the code.
+To disable :func:`@typechecked <typechecked>` without turning off Python assertions,
+set the environment variable ``TYPEGUARD_DISABLE=1`` before importing the decorated
+code. Only the exact value ``1`` disables the decorator. Empty values, ``0`` and
+``false`` leave it enabled. Changing this variable does not affect functions or
+classes that have already been decorated.
+
+Running Python in optimized mode (``-O``, ``-OO`` or the PYTHONOPTIMIZE_ environment
+variable) also disables the decorator, regardless of ``TYPEGUARD_DISABLE``.
+Neither setting disables :func:`check_type` or instrumentation by the import hook.
 
 .. _PYTHONOPTIMIZE: https://docs.python.org/3/using/cmdline.html#envvar-PYTHONOPTIMIZE
 
@@ -334,3 +343,20 @@ which you can check to find the reason for the unexpected behavior.
 
 If you're using the pytest plugin, you can also pass the
 ``--typeguard-debug-instrumentation`` and ``-s`` flags together for the same effect.
+
+Warning about unchecked types
+-----------------------------
+
+Typeguard cannot check annotations that refer to names which are only available during
+static type checking (typically something imported inside an ``if TYPE_CHECKING:``
+block). When this happens, the corresponding type check is silently omitted from the
+instrumented code.
+
+If you want to be told about these skipped checks, set the
+``typeguard.config.warn_on_unchecked_types`` flag to ``True``. Typeguard will then emit
+an :class:`~.InstrumentationWarning` for each such skipped check, which helps explain
+why a value you expected to be checked was left unchecked. This option is disabled by
+default and is independent of ``debug_instrumentation``.
+
+If you're using the pytest plugin, you can pass the
+``--typeguard-warn-on-unchecked-types`` flag for the same effect.

@@ -1,1 +1,2 @@
-Added support for disabling ``@typechecked`` with the ``TYPEGUARD_DISABLE`` environment variable.
+Added ``TYPEGUARD_DISABLE=1`` to disable ``@typechecked`` without disabling Python
+assertions. (PR by @tage64)

@@ -3,6 +3,7 @@ import re
 import sys
 import tempfile
 import types
+from collections import deque
 from contextlib import nullcontext
 from contextvars import copy_context
 from datetime import timedelta
@@ -884,6 +885,94 @@ class TestTypedDict:
         with pytest.raises(TypeCheckError, match=r'is missing required key\(s\): "a"'):
             check_type({"b": 2}, DummyDict)
 
+    def test_annotated_qualifiers_mixed_fields(self, typing_provider):
+        # Annotated wrapped around (or inside) Required/NotRequired/ReadOnly
+        # must still be stripped so the underlying type is checked and the
+        # required-ness is preserved (#625).
+        try:
+            Annotated = typing_provider.Annotated
+            ReadOnly = typing_provider.ReadOnly
+            Required = typing_provider.Required
+            NotRequired = typing_provider.NotRequired
+        except AttributeError:
+            pytest.skip(
+                f"'Annotated'/'ReadOnly'/'Required'/'NotRequired' not found in "
+                f"{typing_provider.__name__!r}"
+            )
+
+        class DummyDict(typing_provider.TypedDict):
+            a: Annotated[ReadOnly[int], 1]
+            b: Annotated[Required[int], 1]
+            c: Annotated[NotRequired[int], 1]
+            d: "Annotated[NotRequired[int], 1]"
+            e: Required[Annotated[int, 1]]
+            f: NotRequired[Annotated[int, 1]]
+
+        # a, b and e are required; c, d and f are optional.
+        check_type({"a": 1, "b": 2, "e": 5}, DummyDict)
+        check_type({"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6}, DummyDict)
+
+        # The underlying type is still checked through the Annotated wrapping.
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'a' of dict is not an instance of int"
+        ):
+            check_type({"a": "foo", "b": 2, "e": 5}, DummyDict)
+
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'c' of dict is not an instance of int"
+        ):
+            check_type({"a": 1, "b": 2, "c": "foo", "e": 5}, DummyDict)
+
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'd' of dict is not an instance of int"
+        ):
+            check_type({"a": 1, "b": 2, "d": "foo", "e": 5}, DummyDict)
+
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'e' of dict is not an instance of int"
+        ):
+            check_type({"a": 1, "b": 2, "e": "foo"}, DummyDict)
+
+        # Required-ness survives the unwrapping: missing required keys error,
+        # while omitting optional keys is fine.
+        with pytest.raises(TypeCheckError, match=r'is missing required key\(s\): "a"'):
+            check_type({"b": 2, "e": 5}, DummyDict)
+
+        with pytest.raises(TypeCheckError, match=r'is missing required key\(s\): "e"'):
+            check_type({"a": 1, "b": 2}, DummyDict)
+
+    def test_annotated_qualifiers_per_field_metadata(
+        self, typing_provider, monkeypatch
+    ):
+        # Unwrapping Annotated must not drop its metadata: plugins registered
+        # in checker_lookup_functions still see the extras, for plain
+        # Annotated fields as well as ones wrapping a qualifier.
+        try:
+            Annotated = typing_provider.Annotated
+            NotRequired = typing_provider.NotRequired
+        except AttributeError:
+            pytest.skip(
+                f"'Annotated'/'NotRequired' not found in {typing_provider.__name__!r}"
+            )
+
+        seen_extras = []
+
+        def lookup_func(origin_type, args, extras):
+            if origin_type is int and extras:
+                seen_extras.append(extras)
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup_func, *checker_lookup_functions],
+        )
+
+        class DummyDict(typing_provider.TypedDict):
+            x: Annotated[int, 1]
+            y: Annotated[NotRequired[Annotated[int, 2]], 3]
+
+        check_type({"x": 1, "y": 2}, DummyDict)
+        assert seen_extras == [(1,), (2, 3)]
+
     def test_annotated_qualifiers(self, typing_provider):
         try:
             ReadOnly = typing_provider.ReadOnly
@@ -1127,6 +1216,123 @@ class TestTypedDict:
         ):
             check_type({"x": 6, "y": 7, "z": None}, DummyDict)
 
+    @pytest.mark.parametrize(
+        "make_extra_type",
+        [
+            pytest.param(lambda ro: ro[int], id="readonly"),
+            pytest.param(lambda ro: Annotated[ro[int], "meta"], id="annotated"),
+            pytest.param(lambda ro: ro[Annotated[int, "meta"]], id="annotated_inner"),
+            pytest.param(lambda ro: ro["int"], id="forwardref"),
+            pytest.param(lambda ro: "ReadOnly[int]", id="string"),
+        ],
+    )
+    def test_extra_items_qualifiers(self, typing_provider, make_extra_type):
+        try:
+            ReadOnly = typing_provider.ReadOnly
+        except AttributeError:
+            pytest.skip(f"'ReadOnly' not found in {typing_provider.__name__!r}")
+
+        extra_type = make_extra_type(ReadOnly)
+        try:
+
+            class DummyDict(typing_provider.TypedDict, extra_items=extra_type):
+                x: int
+        except TypeError as exc:
+            if "unexpected keyword argument 'extra_items'" in str(exc):
+                pytest.skip(
+                    f"typing provider {typing_provider!r} does not support extra_items in TypedDict"
+                )
+            else:
+                raise
+
+        check_type({"x": 6, "y": 7}, DummyDict)
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'y' of dict is not an instance of int"
+        ):
+            check_type({"x": 6, "y": "foo"}, DummyDict)
+
+    def test_extra_items_qualifiers_keep_metadata(self, typing_provider, monkeypatch):
+        try:
+            ReadOnly = typing_provider.ReadOnly
+        except AttributeError:
+            pytest.skip(f"'ReadOnly' not found in {typing_provider.__name__!r}")
+
+        seen_extras = []
+
+        def lookup_func(origin_type, args, extras):
+            if origin_type is int and extras:
+                seen_extras.append(extras)
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup_func, *checker_lookup_functions],
+        )
+
+        extra_type = Annotated[ReadOnly[Annotated[int, "inner"]], "outer"]
+        try:
+
+            class DummyDict(typing_provider.TypedDict, extra_items=extra_type):
+                pass
+        except TypeError as exc:
+            if "unexpected keyword argument 'extra_items'" in str(exc):
+                pytest.skip(
+                    f"typing provider {typing_provider!r} does not support extra_items in TypedDict"
+                )
+            else:
+                raise
+
+        check_type({"y": 1}, DummyDict)
+        assert seen_extras == [("inner", "outer")]
+
+    def test_extra_items_annotated_metadata(self, typing_provider, monkeypatch):
+        # Regression test for #638 (review feedback on #636): unwrapping
+        # extra_items must preserve Annotated metadata, so a checker lookup
+        # that reads the metadata still runs
+        class Positive:
+            pass
+
+        def lookup_func(origin_type, args, extras):
+            if origin_type is int and any(
+                isinstance(extra, Positive) for extra in extras
+            ):
+
+                def check_positive(value, origin_type, args, memo):
+                    check_type_internal(value, int, memo)
+                    if value < 0:
+                        raise TypeCheckError("is not positive")
+
+                return check_positive
+
+            return None
+
+        monkeypatch.setattr(
+            "typeguard._checkers.checker_lookup_functions",
+            [lookup_func, *checker_lookup_functions],
+        )
+
+        try:
+
+            class DummyDict(
+                typing_provider.TypedDict,
+                extra_items=Annotated[int, Positive()],
+            ):
+                x: int
+
+        except TypeError as exc:
+            if "unexpected keyword argument 'extra_items'" in str(exc):
+                pytest.skip(
+                    f"typing provider {typing_provider!r} does not support extra_items in TypedDict"
+                )
+            else:
+                raise
+
+        check_type({"x": 6, "y": 7}, DummyDict)
+
+        with pytest.raises(
+            TypeCheckError, match=r"value of key 'y' of dict is not positive"
+        ):
+            check_type({"x": 6, "y": -5}, DummyDict)
+
 
 class TestList:
     def test_bad_type(self):
@@ -1296,6 +1502,57 @@ class TestCollectionAndReversible:
 
     def test_set_is_a_collection(self):
         check_type({1, 2}, Collection[int])
+
+
+@pytest.mark.parametrize(
+    "deque_type",
+    [
+        pytest.param(Deque, id="typing.Deque"),
+        pytest.param(deque, id="collections.deque"),
+    ],
+)
+class TestParametrizedDeque:
+    def test_bad_type(self, deque_type):
+        pytest.raises(TypeCheckError, check_type, 5, deque_type[int]).match(
+            "int is not a deque"
+        )
+
+    def test_list_is_not_a_deque(self, deque_type):
+        pytest.raises(TypeCheckError, check_type, [1], deque_type[int]).match(
+            "list is not a deque"
+        )
+
+    def test_first_check_success(self, deque_type):
+        check_type(deque(["aa", "bb", 1]), deque_type[str])
+
+    def test_first_check_empty(self, deque_type):
+        check_type(deque(), deque_type[str])
+
+    def test_first_check_only_the_first_item(self, deque_type):
+        check_type(deque([1, "bb"]), deque_type[int])
+
+    def test_first_check_fail(self, deque_type):
+        pytest.raises(TypeCheckError, check_type, deque(["bb"]), deque_type[int]).match(
+            "item 0 of collections.deque is not an instance of int"
+        )
+
+    def test_full_check_fail(self, deque_type):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            deque([1, 2, "bb"]),
+            deque_type[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        ).match("item 2 of collections.deque is not an instance of int")
+
+    def test_full_check_fail_after_a_valid_first_item(self, deque_type):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            deque([1, "bb"]),
+            deque_type[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        ).match("item 1 of collections.deque is not an instance of int")
 
 
 class TestSequence:
@@ -2120,6 +2377,41 @@ class TestType:
         )
 
     @pytest.mark.parametrize(
+        "annotation",
+        [
+            pytest.param(Type[Annotated[Parent, "meta"]], id="Type"),
+            pytest.param(type[Annotated[Parent, "meta"]], id="type"),
+        ],
+    )
+    def test_annotated(self, annotation):
+        check_type(Child, annotation)
+
+    def test_annotated_fail(self):
+        pytest.raises(
+            TypeCheckError, check_type, int, type[Annotated[str, "meta"]]
+        ).match("class int is not a subclass of str")
+
+    def test_annotated_union(self):
+        check_type(int, type[Annotated[Union[int, str], "meta"]])
+
+    @pytest.mark.parametrize(
+        "alias_value",
+        [
+            pytest.param(Parent, id="plain"),
+            pytest.param(Annotated[Parent, "inner"], id="annotated"),
+        ],
+    )
+    def test_annotated_type_alias(self, typing_provider, alias_value):
+        if not hasattr(typing_provider, "TypeAliasType"):
+            pytest.skip("TypeAliasType is unavailable")
+
+        alias = typing_provider.TypeAliasType("Alias", alias_value)
+        for annotation in (type[alias], type[Annotated[alias, "outer"]]):
+            check_type(Child, annotation)
+            with pytest.raises(TypeCheckError, match="is not a subclass of"):
+                check_type(int, annotation)
+
+    @pytest.mark.parametrize(
         "value", [pytest.param(str, id="str"), pytest.param(int, id="int")]
     )
     @pytest.mark.parametrize(
@@ -2329,6 +2621,319 @@ class TestIntersectingProtocol:
 
 
 class TestProtocol:
+    @pytest.mark.parametrize("instantiate", [True, False], ids=["instance", "class"])
+    @pytest.mark.parametrize("default", [False, True], ids=["required", "defaulted"])
+    def test_keyword_only_as_standard(
+        self, typing_provider: Any, instantiate: bool, default: bool
+    ) -> None:
+        class MyProtocol(typing_provider.Protocol):
+            def meth(self, *, value: int) -> int:
+                pass
+
+        class Foo:
+            if default:
+
+                def meth(self, value: int = 0) -> int:
+                    return value
+            else:
+
+                def meth(self, value: int) -> int:
+                    return value
+
+        @typechecked
+        def consume(subject: MyProtocol) -> int:
+            return subject.meth(value=7)
+
+        assert Foo().meth(value=7) == 7
+        assert consume(Foo()) == 7
+        if instantiate:
+            check_type(Foo(), MyProtocol)
+        else:
+            check_type(Foo, type[MyProtocol])
+
+    @pytest.mark.parametrize("instantiate", [True, False], ids=["instance", "class"])
+    def test_keyword_only_as_standard_class_and_static(
+        self, typing_provider: Any, instantiate: bool
+    ) -> None:
+        class MyProtocol(typing_provider.Protocol):
+            @staticmethod
+            def static_meth(*, value: int) -> int:
+                pass
+
+            @classmethod
+            def class_meth(cls, *, value: int) -> int:
+                pass
+
+        class Foo:
+            @staticmethod
+            def static_meth(value: int) -> int:
+                return value
+
+            @classmethod
+            def class_meth(cls, value: int = 0) -> int:
+                return value
+
+        assert Foo.static_meth(value=7) == Foo.class_meth(value=7) == 7
+        if instantiate:
+            check_type(Foo(), MyProtocol)
+        else:
+            check_type(Foo, type[MyProtocol])
+
+    @pytest.mark.parametrize(
+        "protocol_method, subject_method, compatible",
+        [
+            pytest.param(
+                lambda self, x: None,
+                lambda self, *args: None,
+                False,
+                id="varargs-without-keyword-support",
+            ),
+            pytest.param(
+                lambda self, x, /: None,
+                lambda self, *args: None,
+                True,
+                id="varargs-with-positional-only-protocol",
+            ),
+            pytest.param(
+                lambda self, x, y: None,
+                lambda self, *args, x=0: None,
+                False,
+                id="varargs-must-cover-all-keywords",
+            ),
+            pytest.param(
+                lambda self, x: None,
+                lambda self, *args, x=0: None,
+                True,
+                id="varargs-with-named-alternative",
+            ),
+            pytest.param(
+                lambda self, x=1: None,
+                lambda self, x: None,
+                False,
+                id="optional-positional-becomes-required",
+            ),
+            pytest.param(
+                lambda self, x, /, **kwargs: None,
+                lambda self, x, **kwargs: None,
+                False,
+                id="positional-only-keyword-collision",
+            ),
+            pytest.param(
+                lambda self, x: None,
+                lambda self, y, *args: None,
+                False,
+                id="varargs-cannot-receive-x-by-name",
+            ),
+            pytest.param(
+                lambda self, x: None,
+                lambda self, x, *args: None,
+                True,
+                id="varargs-preserve-the-keyword",
+            ),
+            pytest.param(
+                lambda self, *, value: None,
+                lambda self, *, value: None,
+                True,
+                id="keyword-only",
+            ),
+            pytest.param(
+                lambda self, *, value=0: None,
+                lambda self, *, value: None,
+                False,
+                id="optional-to-required-keyword-only",
+            ),
+            pytest.param(
+                lambda self, *, value: None,
+                lambda self, value=0, /, **kwargs: None,
+                True,
+                id="optional-positional-only-with-kwargs",
+            ),
+            pytest.param(
+                lambda self, *, value: None,
+                lambda self, value, /, **kwargs: None,
+                False,
+                id="required-positional-only-with-kwargs",
+            ),
+            pytest.param(
+                lambda self, x=0, *, value: None,
+                lambda self, x=0, value=0: None,
+                True,
+                id="mixed-optional",
+            ),
+            pytest.param(
+                lambda self, x, *, value: None,
+                lambda self, x, value, *args, **kwargs: None,
+                True,
+                id="mixed-with-variadics",
+            ),
+            pytest.param(
+                lambda self, *args, value: None,
+                lambda self, *args, value: None,
+                True,
+                id="both-varargs",
+            ),
+            pytest.param(
+                lambda self, *args, value: None,
+                lambda self, *args, **kwargs: None,
+                True,
+                id="both-variadics",
+            ),
+            pytest.param(
+                lambda self, **kwargs: None,
+                lambda self, *, extra, **kwargs: None,
+                False,
+                id="extra-required-keyword-without-conversion",
+            ),
+            pytest.param(
+                lambda self, **kwargs: None,
+                lambda self, *, extra=0, **kwargs: None,
+                True,
+                id="extra-optional-keyword-without-conversion",
+            ),
+            pytest.param(
+                lambda self, *, value, **kwargs: None,
+                lambda self, *, value, extra, **kwargs: None,
+                False,
+                id="extra-required-keyword-without-standard",
+            ),
+            pytest.param(
+                lambda self, *, value, **kwargs: None,
+                lambda self, value, *, extra, **kwargs: None,
+                False,
+                id="extra-required-keyword-with-kwargs",
+            ),
+            pytest.param(
+                lambda self, *, value, **kwargs: None,
+                lambda self, value, *, extra=0, **kwargs: None,
+                True,
+                id="extra-optional-keyword-with-kwargs",
+            ),
+            pytest.param(
+                lambda self, *, value=0: None,
+                lambda self, value=0: None,
+                True,
+                id="optional",
+            ),
+            pytest.param(
+                lambda self, *, value=0: None,
+                lambda self, value: None,
+                False,
+                id="optional-to-required",
+            ),
+            pytest.param(
+                lambda self, *, value=0: None,
+                lambda self, value, **kwargs: None,
+                False,
+                id="optional-to-required-with-kwargs",
+            ),
+            pytest.param(
+                lambda self, *, value: None,
+                lambda self, value, /: None,
+                False,
+                id="positional-only",
+            ),
+            pytest.param(
+                lambda self, *, value: None,
+                lambda self, extra, value: None,
+                False,
+                id="extra-required",
+            ),
+            pytest.param(
+                lambda self, *, value: None,
+                lambda self, extra, value, *args: None,
+                False,
+                id="extra-required-with-varargs",
+            ),
+            pytest.param(
+                lambda self, x, *, value: None,
+                lambda self, x, value: None,
+                True,
+                id="mixed",
+            ),
+            pytest.param(
+                lambda self, x, *, value: None,
+                lambda self, value, x: None,
+                False,
+                id="mixed-wrong-order",
+            ),
+            pytest.param(
+                lambda self, x, /, *, value: None,
+                lambda self, value, x=0: None,
+                False,
+                id="mixed-positional-keyword-collision",
+            ),
+            pytest.param(
+                lambda self, x, /, *, value, **kwargs: None,
+                lambda self, x, value, **kwargs: None,
+                False,
+                id="positional-only-name-in-kwargs",
+            ),
+            pytest.param(
+                lambda self, x=0, *, value: None,
+                lambda self, x, value: None,
+                False,
+                id="mixed-optional-to-required",
+            ),
+            pytest.param(
+                lambda self, *, value: None,
+                lambda self, value, *args: None,
+                True,
+                id="subject-varargs",
+            ),
+            pytest.param(
+                lambda self, *args, value: None,
+                lambda self, value, *args: None,
+                False,
+                id="protocol-varargs-collision",
+            ),
+            pytest.param(
+                lambda self, *args, value: None,
+                lambda self, value=0, *args, **kwargs: None,
+                False,
+                id="protocol-varargs-collision-with-kwargs",
+            ),
+            pytest.param(
+                lambda self, *, value: None,
+                lambda self, **kwargs: None,
+                True,
+                id="subject-kwargs",
+            ),
+            pytest.param(
+                lambda self, *, value, **kwargs: None,
+                lambda self, value, **kwargs: None,
+                True,
+                id="both-kwargs",
+            ),
+            pytest.param(
+                lambda self, *, value: None,
+                lambda self, value, **kwargs: None,
+                True,
+                id="subject-standard-and-kwargs",
+            ),
+            pytest.param(
+                lambda self, x, *, value: None,
+                lambda self, value, *args, **kwargs: None,
+                False,
+                id="mixed-collision-with-variadics",
+            ),
+        ],
+    )
+    def test_keyword_only_as_standard_compatibility(
+        self,
+        typing_provider: Any,
+        protocol_method: Callable[..., None],
+        subject_method: Callable[..., None],
+        compatible: bool,
+    ) -> None:
+        class MyProtocol(typing_provider.Protocol):
+            meth = protocol_method
+
+        class Foo:
+            meth = subject_method
+
+        with nullcontext() if compatible else pytest.raises(TypeCheckError):
+            check_type(Foo(), MyProtocol)
+
     @pytest.mark.parametrize(
         "instantiate",
         [pytest.param(True, id="instance"), pytest.param(False, id="class")],
@@ -2372,7 +2977,7 @@ class TestProtocol:
             def posonlyargs(self, a: int, b: str, c: float = 2.0, /) -> None:
                 pass
 
-            def posargs(self, *args: Any) -> None:
+            def posargs(self, *args: Any, **kwargs: Any) -> None:
                 pass
 
             def varargs(self, *args: Any, kwarg: str = "foo") -> None:

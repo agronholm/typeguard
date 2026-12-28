@@ -1,10 +1,13 @@
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 from typeguard import typechecked
 
 if TYPE_CHECKING:
     type GuardedAlias = list[int]
 
+type Cyclic = Cyclic
+type Indirect = Annotated[Link, "meta"]
+type Link = Indirect
 type Foo = list[int]
 type Boxed[T] = list[T]
 
