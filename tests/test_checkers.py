@@ -482,6 +482,46 @@ class TestDict:
 
 
 class TestCounter:
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            Counter[str],
+            collections.Counter[str],
+            Counter[Any],
+            collections.Counter[Any],
+        ],
+    )
+    @pytest.mark.parametrize("count", ["wrong", 1.5, None])
+    def test_bad_count_type(self, annotation, count):
+        with pytest.raises(
+            TypeCheckError, match="value of key 'item'.*is not an instance of int"
+        ):
+            check_type(collections.Counter({"item": count}), annotation)
+
+    @pytest.mark.parametrize("annotation", [Counter[str], collections.Counter[str]])
+    @pytest.mark.parametrize("count", [-2, 0, 3])
+    def test_integer_count(self, annotation, count):
+        value = collections.Counter({"item": count})
+        assert check_type(value, annotation) is value
+
+    @pytest.mark.parametrize("annotation", [Counter, collections.Counter])
+    def test_unparametrized_counts(self, annotation):
+        value = collections.Counter({"item": "unchecked"})
+        assert check_type(value, annotation) is value
+
+    @pytest.mark.parametrize("annotation", [Counter[str], collections.Counter[str]])
+    def test_count_sampling(self, annotation):
+        value = collections.Counter({"first": 1, "second": "wrong"})
+        assert check_type(value, annotation) is value
+        with pytest.raises(
+            TypeCheckError, match="value of key 'second'.*is not an instance of int"
+        ):
+            check_type(
+                value,
+                annotation,
+                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+            )
+
     def test_bad_type(self):
         pytest.raises(TypeCheckError, check_type, {"aa": 1}, Counter[str]).match(
             "dict is not a Counter"

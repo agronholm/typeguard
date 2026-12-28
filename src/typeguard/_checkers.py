@@ -236,14 +236,20 @@ def check_counter(
     if not isinstance(value, collections.Counter):
         raise TypeCheckError("is not a Counter")
 
-    # Counter takes a single argument for the key; the values are always ints
-    if args and args != (Any,):
-        samples = memo.config.collection_check_strategy.iterate_samples(value)
-        for key in samples:
+    # Counter's single type argument describes its keys; counts must be ints.
+    if args:
+        samples = memo.config.collection_check_strategy.iterate_samples(value.items())
+        for key, count in samples:
             try:
                 check_type_internal(key, args[0], memo)
             except TypeCheckError as exc:
                 exc.append_path_element(f"key {key!r}")
+                raise
+
+            try:
+                check_type_internal(count, int, memo)
+            except TypeCheckError as exc:
+                exc.append_path_element(f"value of key {key!r}")
                 raise
 
 
