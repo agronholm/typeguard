@@ -1,0 +1,5 @@
+Fixed ``TypedDict`` items whose ``Required``, ``NotRequired`` or ``ReadOnly``
+qualifier is wrapped in ``Annotated`` (like ``Annotated[NotRequired[int], ...]``)
+skipping type checking of their values, and being treated as required keys when
+given as string annotations
+(PR by @cvas22)

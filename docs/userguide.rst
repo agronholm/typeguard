@@ -34,11 +34,21 @@ external sources::
         phone: str
         address: str
 
-     with open("people.json") as f:
+    with open("people.json") as f:
         people = check_type(json.load(f), List[Person])
 
 With this code, static type checkers will recognize the type of ``people`` to be
 ``List[Person]``.
+
+By default, the error message only mentions the type of the value that failed the
+check (like ``int is not an instance of str``). If you're checking several values in a
+row, you can pass ``argname`` to make it clear which one failed::
+
+    settings = {"host": "localhost", "timeout": "30"}
+    expected_types = {"host": str, "timeout": int}
+    for key, expected_type in expected_types.items():
+        # Raises TypeCheckError: settings['timeout'] (str) is not an instance of int
+        check_type(settings[key], expected_type, argname=f"settings[{key!r}]")
 
 Using the decorator
 -------------------
@@ -174,10 +184,12 @@ variables containing forward references, or type aliases likewise containing for
 references.
 
 To facilitate the use of types only available to static type checkers, Typeguard
-recognizes module-level imports guarded by ``if typing.TYPE_CHECKING:`` or
-``if TYPE_CHECKING:`` (add the appropriate :mod:`typing` imports). Imports made within
-such blocks on the module level will be replaced in calls to internal type checking
-functions with :data:`~typing.Any`.
+recognizes module-level ``if typing.TYPE_CHECKING:`` or ``if TYPE_CHECKING:`` blocks
+(with :data:`~typing.TYPE_CHECKING` imported from :mod:`typing` or
+``typing_extensions``). Names imported or defined within such blocks on the module
+level will be replaced in calls to internal type checking functions with
+:data:`~typing.Any`, unless also bound unconditionally at module level (including in
+the ``else`` branch).
 
 Using the pytest plugin
 -----------------------
@@ -246,7 +258,7 @@ For example, the following snippet will only import the decorator during a pytes
         from typing import TypeVar
         _T = TypeVar("_T")
 
-        def typechecked(target: _T, **kwargs) -> _T:
+        def typechecked(target: _T | None = None, **kwargs) -> _T:
             return target if target else typechecked
 
 .. _pytest: https://docs.pytest.org/

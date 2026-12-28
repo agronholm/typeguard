@@ -1,0 +1,3 @@
+Fixed ``NamedTuple`` subclasses skipping inherited field type checks while
+preserving derived annotation overrides and nominal type checks
+(PR by @Gambit-Checkmate)
