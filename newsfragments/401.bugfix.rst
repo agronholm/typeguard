@@ -1,0 +1,2 @@
+Fixed quoted forward references inside ``Callable`` annotations raising ``NameError``
+when an instrumented function runs during a class definition

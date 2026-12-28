@@ -1,2 +1,2 @@
-Fixed ``type[Annotated[...]]`` crashing with ``TypeError``; the annotated type is now
-unwrapped and the value checked against it
+Fixed checks of ``type[Annotated[...]]`` by unwrapping annotations and aliases,
+including cyclic aliases
