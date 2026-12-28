@@ -1,1 +1,1 @@
-Setting the TYPEGUARD_DISABLE environment variable has same effect as __debug__=False.
+Added support for disabling ``@typechecked`` with the ``TYPEGUARD_DISABLE`` environment variable.
