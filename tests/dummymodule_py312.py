@@ -6,6 +6,7 @@ if TYPE_CHECKING:
     type GuardedAlias = list[int]
 
 type Foo = list[int]
+type Boxed[T] = list[T]
 
 
 @typechecked
@@ -16,6 +17,11 @@ def func_using_guarded_type_alias(x: "GuardedAlias") -> object:
 
 @typechecked
 def func_using_type_alias(x: Foo) -> int:
+    return x[0]
+
+
+@typechecked
+def func_using_parametrized_type_alias(x: Boxed[int]) -> int:
     return x[0]
 
 

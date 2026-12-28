@@ -1373,6 +1373,172 @@ def check_never(
     raise TypeCheckError(f"is not compatible with {get_type_name(origin_type)}")
 
 
+_UNSUBSTITUTED = object()
+
+
+def _bind_type_alias_params(
+    type_params: tuple[Any, ...], args: tuple[Any, ...]
+) -> dict[Any, Any] | None:
+    """Bind alias parameters, letting one TypeVarTuple absorb the extra arguments."""
+    variadic = [
+        index
+        for index, param in enumerate(type_params)
+        if isinstance(param, typing_extensions.TypeVarTuple)
+    ]
+    if len(variadic) != 1:
+        return None
+    index = variadic[0]
+    trailing = len(type_params) - index - 1
+    if len(args) < index + trailing:
+        return None
+
+    stop = len(args) - trailing
+    bound: dict[Any, Any] = {
+        param: args[offset] for offset, param in enumerate(type_params[:index])
+    }
+    bound[type_params[index]] = tuple(args[index:stop])
+    bound.update(
+        {
+            param: args[stop + offset]
+            for offset, param in enumerate(type_params[index + 1 :])
+        }
+    )
+    return bound
+
+
+def _unpack_origins() -> set[Any]:
+    origins = {typing_extensions.Unpack, getattr(typing, "Unpack", None)}
+    origins.discard(None)
+    return origins
+
+
+def _apply_alias_substitution(hint: Any, bound: dict[Any, Any]) -> Any:
+    # On Python 3.10, Unpack[Ts] is a TypeVar. Check it before the TypeVar branch,
+    # or the unpacked arguments are never spliced into the surrounding type.
+    origin = get_origin(hint)
+    unpack_origins = _unpack_origins()
+    if origin in unpack_origins:
+        hint_args = get_args(hint)
+        inner = hint_args[0] if hint_args else None
+        if inner in bound and isinstance(bound[inner], tuple):
+            return bound[inner]
+        return hint
+    if isinstance(hint, typing_extensions.TypeVarTuple):
+        return bound.get(hint, hint)
+    if isinstance(hint, TypeVar):
+        return bound.get(hint, hint)
+    if origin is None:
+        return hint
+
+    hint_args = get_args(hint)
+    rebuilt: list[Any] = []
+    for arg in hint_args:
+        replaced = _apply_alias_substitution(arg, bound)
+        if replaced is _UNSUBSTITUTED:
+            return _UNSUBSTITUTED
+        if get_origin(arg) in unpack_origins and isinstance(replaced, tuple):
+            rebuilt.extend(replaced)
+        else:
+            rebuilt.append(replaced)
+    try:
+        return origin[tuple(rebuilt)]
+    except TypeError:
+        return _UNSUBSTITUTED
+
+
+def _substitute_unpacked_alias(
+    value: Any, type_params: tuple[Any, ...], args: tuple[Any, ...]
+) -> Any:
+    """Expand ``Unpack`` when ``GenericAlias.__getitem__`` cannot.
+
+    On Python 3.10, ``Tuple[Unpack[Ts]][int, str]`` raises ``KeyError`` instead of
+    becoming ``tuple[int, str]``. Rebuilding the alias keeps the check in place.
+    """
+    bound = _bind_type_alias_params(type_params, args)
+    if bound is None:
+        return _UNSUBSTITUTED
+    substituted = _apply_alias_substitution(value, bound)
+    if type(substituted) is tuple:
+        return _UNSUBSTITUTED
+    return substituted
+
+
+def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
+    """Return alias arguments that can be stored in a set.
+
+    ``Fn[[int]]`` for ``type Fn[**P] = Callable[P, int]`` puts the ``ParamSpec``
+    arguments in a list. That list cannot be a set member, so the cycle key
+    raised ``TypeError: unhashable type: list``.
+    """
+
+    def freeze(item: Any) -> Any:
+        if isinstance(item, list):
+            return tuple(freeze(part) for part in item)
+        if isinstance(item, tuple):
+            return tuple(freeze(part) for part in item)
+        try:
+            hash(item)
+        except TypeError:
+            return id(item)
+        return item
+
+    return tuple(freeze(arg) for arg in args)
+
+
+def _expand_parametrized_aliases(
+    annotation: Any, seen_aliases: set[tuple[int, tuple[Any, ...]]]
+) -> Any | None:
+    """Substitute parametrized aliases until the annotation is not one of them.
+
+    Leave bare aliases for the normal lookup loop, which preserves their
+    metadata. Return None if a parametrized alias repeats.
+    """
+
+    while True:
+        origin_type = get_origin(annotation)
+        if type(origin_type) not in type_alias_types or not get_args(annotation):
+            return annotation
+        args = get_args(annotation)
+        key = (id(origin_type), _hashable_alias_args(args))
+        if key in seen_aliases:
+            return None
+        seen_aliases.add(key)
+        annotation = substitute_type_alias_args(origin_type, args)
+
+
+def substitute_type_alias_args(alias: Any, args: tuple[Any, ...]) -> Any:
+    value = alias.__value__
+    if isinstance(value, TypeVar):
+        # `type Identity[T] = T` stores the type variable itself. It has no
+        # `__parameters__`, so the generic-alias path below would leave it unbound.
+        return dict(zip(alias.__type_params__, args)).get(value, value)
+    params = getattr(value, "__parameters__", ())
+    if not params:
+        return value
+    elif params == alias.__type_params__:
+        try:
+            return value[args]
+        except KeyError:
+            if not any(
+                isinstance(param, typing_extensions.TypeVarTuple) for param in params
+            ):
+                raise
+            substituted = _substitute_unpacked_alias(value, params, args)
+            if substituted is _UNSUBSTITUTED:
+                raise
+            return substituted
+    elif any(
+        isinstance(param, typing_extensions.TypeVarTuple)
+        for param in alias.__type_params__
+    ):
+        # A TypeVarTuple absorbs a variable number of arguments, so the arguments
+        # can't be matched to the reordered type parameters by position
+        return Any
+
+    typevar_map = dict(zip(alias.__type_params__, args))
+    return value[tuple(typevar_map.get(param, param) for param in params)]
+
+
 def check_type_internal(
     value: Any,
     annotation: Any,
@@ -1393,6 +1559,7 @@ def check_type_internal(
     :param seen: forward references already resolved by the caller, if any
     """
 
+    seen_aliases: set[tuple[int, tuple[Any, ...]]] | None = None
     extras: tuple[Any, ...] = ()
     while True:
         while True:
@@ -1409,6 +1576,13 @@ def check_type_internal(
             elif (origin_type := get_origin(annotation)) is Annotated:
                 annotation, *extras_ = get_args(annotation)
                 extras = (*extras_, *extras)
+            elif type(origin_type) in type_alias_types and get_args(annotation):
+                if seen_aliases is None:
+                    seen_aliases = set()
+
+                annotation = _expand_parametrized_aliases(annotation, seen_aliases)
+                if annotation is None:
+                    return
             else:
                 break
 
