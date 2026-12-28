@@ -7,10 +7,10 @@ MyAnnotated = Annotated
 
 
 @typechecked
-def annotated_by_string_key(x: annotation_map["a b"]) -> int:  # noqa: F722
+def annotated_by_string_key(x: annotation_map["a b"]) -> int:
     return x
 
 
 @typechecked
-def aliased_annotated(x: MyAnnotated[int, "a b"]) -> int:  # noqa: F722
+def aliased_annotated(x: MyAnnotated[int, "a b"]) -> int:
     return x
