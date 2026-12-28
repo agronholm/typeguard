@@ -13,6 +13,11 @@ the modified code passes tests and code quality checks locally.
 Running the test suite
 ----------------------
 
+Tool configuration lives in ``pytest.ini``, ``mypy.ini``, ``ruff.toml``,
+``.coveragerc`` and ``tox.ini``. Project-specific settings are marked with
+``# local`` comments. Packaging metadata and development dependency groups remain
+in ``pyproject.toml``.
+
 You can run the test suite two ways: either with tox_, or by running pytest_ directly.
 
 To run tox_ against all supported (of those present on your system) Python versions::
