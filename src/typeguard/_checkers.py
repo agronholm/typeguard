@@ -798,8 +798,9 @@ def check_class(
     else:
         expected_class = args[0]
 
-    # Aliases and Annotated can wrap each other. As in check_type_internal,
-    # an alias cycle has no concrete type to check against.
+    # Aliases, Annotated and NewType can wrap each other. None of them is a class
+    # at run time. As in check_type_internal, an alias cycle has no concrete type to
+    # check against.
     seen_aliases: set[Any] | None = None
     while True:
         if type(expected_class) in type_alias_types:
@@ -812,6 +813,8 @@ def check_class(
             expected_class = expected_class.__value__
         elif get_origin(expected_class) is Annotated:
             expected_class = get_args(expected_class)[0]
+        elif expected_class.__class__ is NewType:
+            expected_class = expected_class.__supertype__
         else:
             break
 

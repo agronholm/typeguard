@@ -43,6 +43,7 @@ from typing import (
     MutableSequence,
     MutableSet,
     NamedTuple,
+    NewType,
     NoReturn,
     Optional,
     OrderedDict,
@@ -2393,6 +2394,20 @@ class TestType:
 
     def test_annotated_union(self):
         check_type(int, type[Annotated[Union[int, str], "meta"]])
+
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            pytest.param(type[NewType("UserId", int)], id="plain"),
+            pytest.param(type[NewType("Nested", NewType("UserId", int))], id="nested"),
+            pytest.param(type[Union[str, NewType("UserId", int)]], id="union"),
+            pytest.param(type[Annotated[NewType("UserId", int), "m"]], id="outer"),
+            pytest.param(type[NewType("UserId", Annotated[int, "m"])], id="inner"),
+        ],
+    )
+    def test_newtype(self, annotation):
+        check_type(int, annotation)
+        pytest.raises(TypeCheckError, check_type, bytes, annotation)
 
     @pytest.mark.parametrize(
         "alias_value",
