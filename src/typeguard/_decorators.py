@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import inspect
 import linecache
+import os
 import sys
 from collections.abc import Sequence
 from functools import partial, wraps
@@ -374,9 +375,10 @@ def typechecked(
     :func:`@staticmethod <staticmethod>`,  and :class:`@property <property>` decorated
     methods in the class.
 
-    .. note:: When Python is run in optimized mode (``-O`` or ``-OO``, this decorator
-        is a no-op). This is a feature meant for selectively introducing type checking
-        into a code base where the checks aren't meant to be run in production.
+    .. note:: The decorator returns the original function or class when Python runs
+        in optimized mode (``-O`` or ``-OO``) or when ``TYPEGUARD_DISABLE`` is set to
+        ``1`` at decoration time. This does not disable the import hook or
+        :func:`.check_type`.
 
     :param target: the function or class to enable type checking for
     :param forward_ref_policy: override for
@@ -401,7 +403,7 @@ def typechecked(
             warn_on_unchecked_types=warn_on_unchecked_types,
         )
 
-    if not __debug__:
+    if not __debug__ or os.environ.get("TYPEGUARD_DISABLE") == "1":
         return target
 
     if isclass(target):

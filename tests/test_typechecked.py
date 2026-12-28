@@ -1,5 +1,6 @@
 import asyncio
 import linecache
+import os
 import subprocess
 import sys
 import traceback
@@ -30,6 +31,7 @@ from typeguard import (
     InstrumentationWarning,
     TypeCheckError,
     TypeHintWarning,
+    check_type,
     config,
     install_import_hook,
     typechecked,
@@ -718,16 +720,29 @@ def test_existing_method_decorator():
 
 
 @pytest.mark.parametrize(
-    "flags, expected_return_code",
+    "flags, disable, expected_return_code",
     [
-        pytest.param([], 1, id="debug"),
-        pytest.param(["-O"], 0, id="O"),
-        pytest.param(["-OO"], 0, id="OO"),
+        pytest.param([], None, 1, id="unset"),
+        pytest.param([], "", 1, id="empty"),
+        pytest.param([], "0", 1, id="zero"),
+        pytest.param([], "false", 1, id="false"),
+        pytest.param([], "true", 1, id="true"),
+        pytest.param([], "1", 0, id="disabled"),
+        pytest.param(["-O"], None, 0, id="O"),
+        pytest.param(["-O"], "0", 0, id="O-with-zero"),
+        pytest.param(["-OO"], None, 0, id="OO"),
     ],
 )
-def test_typechecked_disabled_in_optimized_mode(
-    tmp_path: Path, flags: List[str], expected_return_code: int
+def test_typechecked_disabled(
+    tmp_path: Path, flags: List[str], disable: str | None, expected_return_code: int
 ):
+    env = os.environ.copy()
+    env.pop("PYTHONOPTIMIZE", None)
+    if disable is None:
+        env.pop("TYPEGUARD_DISABLE", None)
+    else:
+        env["TYPEGUARD_DISABLE"] = disable
+
     code = dedent(
         """
         from typeguard import typechecked
@@ -742,13 +757,34 @@ def test_typechecked_disabled_in_optimized_mode(
     script_path = tmp_path / "code.py"
     script_path.write_text(code)
     process = subprocess.run(
-        [sys.executable, *flags, str(script_path)], capture_output=True, check=False
+        [sys.executable, *flags, str(script_path)],
+        env=env,
+        capture_output=True,
+        check=False,
     )
     assert process.returncode == expected_return_code
     if process.returncode == 1:
         assert process.stderr.strip().endswith(
             b'typeguard.TypeCheckError: argument "x" (str) is not an instance of int'
         )
+
+
+def test_disable_only_affects_new_decorations(monkeypatch):
+    @typechecked
+    def before(x: int) -> None:
+        pass
+
+    monkeypatch.setenv("TYPEGUARD_DISABLE", "1")
+
+    @typechecked()
+    def after(x: int) -> None:
+        pass
+
+    after("a")
+    with pytest.raises(TypeCheckError):
+        before("a")
+    with pytest.raises(TypeCheckError):
+        check_type("a", int)
 
 
 def test_reference_imported_name_from_method() -> None:

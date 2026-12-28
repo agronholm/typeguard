@@ -321,13 +321,15 @@ when the containing module is instrumented by the import hook::
 Suppressing the ``@typechecked`` decorator in production
 --------------------------------------------------------
 
-If you're using the :func:`@typechecked <typechecked>` decorator to gradually introduce
-run-time type checks to your code base, you can disable the checks in production by
-running Python in optimized mode (as opposed to debug mode which is the default mode).
-You can do this by either starting Python with the ``-O`` or ``-OO`` option, or by
-setting the PYTHONOPTIMIZE_ environment variable. This will cause
-:func:`@typechecked <typechecked>` to become a no-op when the import hook is not being
-used to instrument the code.
+To disable :func:`@typechecked <typechecked>` without turning off Python assertions,
+set the environment variable ``TYPEGUARD_DISABLE=1`` before importing the decorated
+code. Only the exact value ``1`` disables the decorator. Empty values, ``0`` and
+``false`` leave it enabled. Changing this variable does not affect functions or
+classes that have already been decorated.
+
+Running Python in optimized mode (``-O``, ``-OO`` or the PYTHONOPTIMIZE_ environment
+variable) also disables the decorator, regardless of ``TYPEGUARD_DISABLE``.
+Neither setting disables :func:`check_type` or instrumentation by the import hook.
 
 .. _PYTHONOPTIMIZE: https://docs.python.org/3/using/cmdline.html#envvar-PYTHONOPTIMIZE
 

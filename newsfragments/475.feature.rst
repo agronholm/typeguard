@@ -1,0 +1,2 @@
+Added ``TYPEGUARD_DISABLE=1`` to disable ``@typechecked`` without disabling Python
+assertions. (PR by @tage64)
