@@ -79,6 +79,7 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
+from keyword import iskeyword
 from typing import Any, ClassVar, TypeVar, cast, overload
 from typing import __all__ as typing_all
 
@@ -381,6 +382,27 @@ class TransformMemo:
         return [keyword(key, value) for key, value in overrides.items()]
 
 
+def _collect_string_names(value: str, names: set[str]) -> None:
+    """Collect names from potential forward references in string constants."""
+    if len(value) > 500:
+        return
+
+    # Skip parsing plain identifiers, which are common in data-heavy modules.
+    # Let the parser normalize non-ASCII names as it does in the source.
+    if value.isascii() and value.isidentifier():
+        if not iskeyword(value):
+            names.add(value)
+
+        return
+
+    try:
+        parsed = ast.parse(value, mode="eval")
+    except (SyntaxError, ValueError):
+        return
+
+    names.update(item.id for item in walk(parsed) if isinstance(item, Name))
+
+
 def collect_all_names(node: FunctionDef | AsyncFunctionDef) -> set[str]:
     """
     Collect every name that user code in a function binds, declares or refers to.
@@ -414,18 +436,8 @@ def collect_all_names(node: FunctionDef | AsyncFunctionDef) -> set[str]:
                 names.add(child.rest)
         elif isinstance(child, alias):
             names.add(child.asname or child.name.split(".")[0])
-        elif (
-            isinstance(child, Constant)
-            and isinstance(child.value, str)
-            and len(child.value) <= 500
-        ):
-            # Names referenced from string annotations (forward references)
-            try:
-                parsed = ast.parse(child.value, mode="eval")
-            except (SyntaxError, ValueError):
-                continue
-
-            names.update(item.id for item in walk(parsed) if isinstance(item, Name))
+        elif isinstance(child, Constant) and isinstance(child.value, str):
+            _collect_string_names(child.value, names)
 
     return names
 
@@ -476,18 +488,8 @@ def collect_module_names(node: Module) -> set[str]:
                 names.add(child.rest)
         elif isinstance(child, alias):
             names.add(child.asname or child.name.split(".")[0])
-        elif (
-            isinstance(child, Constant)
-            and isinstance(child.value, str)
-            and len(child.value) <= 500
-        ):
-            # Names referenced from string annotations (forward references)
-            try:
-                parsed = ast.parse(child.value, mode="eval")
-            except (SyntaxError, ValueError):
-                continue
-
-            names.update(item.id for item in walk(parsed) if isinstance(item, Name))
+        elif isinstance(child, Constant) and isinstance(child.value, str):
+            _collect_string_names(child.value, names)
 
         stack.extend(ast.iter_child_nodes(child))
 
