@@ -1,0 +1,2 @@
+Fixed ``type[None]`` crashing with ``TypeError`` instead of checking the value against
+``NoneType``

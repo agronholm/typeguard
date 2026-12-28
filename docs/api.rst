@@ -12,6 +12,8 @@ Type checking
 
 .. autofunction:: check_type
 
+.. autoclass:: NoBool
+
 .. autodecorator:: typechecked
 
 Import hook
