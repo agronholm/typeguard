@@ -74,6 +74,13 @@ As of version 4.3.0, Typeguard can check instances and classes against Protocols
 regardless of whether they were annotated with
 :func:`@runtime_checkable <typing.runtime_checkable>`.
 
+Protocol keyword-only parameters can be implemented as positional-or-keyword
+parameters, provided the implementation accepts every call permitted by the protocol.
+For example, a method declared as ``send(*, value=0)`` can be implemented as
+``send(value=0)``. Declaring ``send(value)`` would reject the valid call ``send()``.
+Adding ``*args`` does not allow an implementation to rename a required parameter
+that callers may supply by keyword.
+
 The only current limitation is that argument annotations are not checked for
 compatibility, however this should be covered by static type checkers pretty well.
 
