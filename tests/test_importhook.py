@@ -28,12 +28,11 @@ def import_dummymodule(error_on_warnings: bool = True):
 
     sys.path.insert(0, str(this_dir))
     try:
-        with install_import_hook(["dummymodule"]):
-            with warnings.catch_warnings():
-                if error_on_warnings:
-                    warnings.filterwarnings("error", module="typeguard")
-                module = import_module("dummymodule")
-                return module
+        with install_import_hook(["dummymodule"]), warnings.catch_warnings():
+            if error_on_warnings:
+                warnings.filterwarnings("error", module="typeguard")
+            module = import_module("dummymodule")
+            return module
     finally:
         sys.path.remove(str(this_dir))
 
@@ -108,7 +107,7 @@ def test_debug_instrumentation(monkeypatch, capsys):
     finally:
         sys.modules.pop("dummymodule", None)
 
-    out, err = capsys.readouterr()
+    err = capsys.readouterr().err
     path_str = str(dummy_module_path)
     assert f"Source code of {path_str!r} after instrumentation:" in err
     assert "class DummyClass" in err
