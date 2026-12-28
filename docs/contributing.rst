@@ -73,16 +73,6 @@ issue #999 would go in ``newsfragments/999.bugfix.rst``::
 The fragments are compiled into the changelog by towncrier_ when a release is made. See
 ``newsfragments/README.rst`` for the details.
 
-If your pull request predates news fragments and adds its entry to
-``docs/versionhistory.rst``, that file will conflict when you rebase on or merge the main
-branch. To resolve the conflict:
-
-#. Move only your own entry into a news fragment. Drop the issue or pull request link, as
-   the number comes from the file name, but keep any author credit, as in
-   ``(PR by @yourgithubaccount)``.
-#. Restore ``docs/versionhistory.rst`` and ``NEWS.rst`` to their contents on the main
-   branch, leaving the entries for released versions untouched.
-
 Making a pull request on Github
 -------------------------------
 
