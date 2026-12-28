@@ -1,0 +1,2 @@
+Fixed two gaps in protocol checking: unannotated ``property`` members of a protocol body were reported as required attributes of every subject, and exceptions raised while reading an attribute or method (e.g. by ``__getattr__`` or a property getter) escaped ``check_type()`` instead of becoming a ``TypeCheckError``
+(PR by @feiiiiii5)
