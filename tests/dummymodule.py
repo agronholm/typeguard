@@ -1,6 +1,7 @@
 """Module docstring."""
 
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
+from enum import Enum
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -12,6 +13,7 @@ from typing import (
     Literal,
     ParamSpec,
     Sequence,
+    Set,
     Tuple,
     Type,
     TypedDict,
@@ -32,6 +34,22 @@ from typeguard import (
 
 if TYPE_CHECKING:
     from nonexistent import Imaginary
+
+    class ImaginaryArgs(TypedDict):
+        x: int
+        y: int
+
+    class StubbedThenDefined:
+        pass
+
+    RuntimeFallbackType = int
+else:
+    RuntimeFallbackType = dict
+
+
+class StubbedThenDefined:
+    pass
+
 
 T = TypeVar("T", bound="DummyClass")
 P = ParamSpec("P")
@@ -88,6 +106,48 @@ class DummyClass(metaclass=Metaclass):
     @property
     def unannotated_property(self):
         return None
+
+
+@typechecked
+class NewForwardRefBase:
+    def __new__(cls) -> "NewForwardRefBase":  # noqa: PYI034
+        instance = super().__new__(cls)
+        instance.class_name_resolved_to_base = (
+            NewForwardRefBase.__name__ == "NewForwardRefBase"
+        )
+        instance.class_name_resolved_to_subclass = NewForwardRefBase is cls
+        return instance
+
+
+class NewForwardRefSub(NewForwardRefBase):
+    pass
+
+
+@typechecked
+class BaseWithAnnotatedNew:
+    # This regression requires an explicit reference to the defining class.
+    def __new__(cls, other: "BaseWithAnnotatedNew") -> "BaseWithAnnotatedNew":  # noqa: PYI034
+        instance = object.__new__(cls)
+        instance.defining_class = BaseWithAnnotatedNew
+        return instance
+
+    def __init__(self, other) -> None:
+        pass
+
+
+class ChildWithAnnotatedNew(BaseWithAnnotatedNew):
+    pass
+
+
+@typechecked
+class EnumWithAnnotatedNew(Enum):
+    member = 1
+
+    # This regression requires an explicit reference to the defining class.
+    def __new__(cls, value: int) -> "EnumWithAnnotatedNew":  # noqa: PYI034
+        instance = object.__new__(cls)
+        instance._value_ = value
+        return instance
 
 
 def outer():
@@ -247,6 +307,36 @@ def unpacking_assign_single_item_tuple() -> str:
 
 
 @typechecked
+def unpacking_assign_nested_target() -> Tuple[int, int, int]:
+    x: int
+    ((a, b), x) = ((1, 2), 3)
+    return a, b, x
+
+
+@typechecked
+def unpacking_assign_nested_target_mismatch() -> Tuple[int, int, str]:
+    x: int
+    ((a, b), x) = ((1, 2), "foo")
+    return a, b, x
+
+
+@typechecked
+def unpacking_assign_list_target() -> Tuple[int, str]:
+    x: int
+    y: str
+    [x, y] = [1, "foo"]
+    return x, y
+
+
+@typechecked
+def unpacking_assign_list_target_mismatch() -> Tuple[str, int]:
+    x: int
+    y: str
+    [x, y] = ["foo", 1]
+    return x, y
+
+
+@typechecked
 def unpacking_assign_generator() -> Tuple[int, str]:
     def genfunc():
         yield 1
@@ -255,6 +345,27 @@ def unpacking_assign_generator() -> Tuple[int, str]:
     x: int
     x, y = genfunc()
     return x, y
+
+
+@typechecked
+def unpacking_assign_chained() -> Tuple[int, str, Tuple[int, str]]:
+    x: int
+    x, y = z = (1, "foo")
+    return x, y, z
+
+
+@typechecked
+def unpacking_assign_chained_dict() -> Tuple[str, str, Dict[str, int]]:
+    x: str
+    x, y = z = {"a": 1, "b": 2}
+    return x, y, z
+
+
+@typechecked
+def unpacking_assign_chained_set() -> Tuple[int, Set[int]]:
+    x: int
+    (x,) = z = {1}
+    return x, z
 
 
 @typechecked
@@ -319,6 +430,19 @@ def guarded_type_hint_plain(x: "Imaginary") -> "Imaginary":
 
 
 @typechecked
+def guarded_type_hint_class_and_else(
+    x: "RuntimeFallbackType",
+) -> Dict[str, int]:
+    args: ImaginaryArgs = {"x": 1, "y": 2}
+    return args
+
+
+@typechecked
+def takes_stubbed_then_defined(x: StubbedThenDefined) -> StubbedThenDefined:
+    return x
+
+
+@typechecked
 def guarded_type_hint_subscript_toplevel(x: "Imaginary[int]") -> "Imaginary[int]":
     y: Imaginary[int] = x
     return y
@@ -359,5 +483,163 @@ class ModuleLocalClass:
     """A class only available in this module's namespace, not the caller's."""
 
 
+# Regression test for #618 - in import-hook mode the injected imports live at
+# module level but are referenced from inside functions, so a name a function
+# binds locally must not collide with them.
+@typechecked
+def injected_name_shadowed_by_assignment(x: int) -> int:
+    TypeCheckMemo = 5  # noqa: F841
+    return x
+
+
+@typechecked
+def injected_name_shadowed_by_except(x: int) -> int:
+    try:
+        raise ValueError
+    except ValueError as TypeCheckMemo:  # noqa: F841
+        pass
+
+    return x
+
+
+@typechecked
+def injected_check_function_shadowed(x: int) -> int:
+    check_argument_types_internal = 5  # noqa: F841
+    return x
+
+
 class TypedDictWithForwardRef(TypedDict):
     x: "ModuleLocalClass"
+
+
+# Regression tests for #586 -- checking annotated locals bound by "for" and "with"
+# targets, not just plain assignments.
+@typechecked
+def for_loop_binding(values: list) -> list:
+    value: int
+    seen = []
+    # Keep the annotated loop target so the transformer can instrument it.
+    for value in values:
+        seen.append(value)  # noqa: PERF402
+
+    return seen
+
+
+@typechecked
+async def async_for_loop_binding(values) -> list:
+    value: int
+    seen = []
+    async for value in values:
+        seen.append(value)
+
+    return seen
+
+
+@typechecked
+def for_loop_unpacking_binding(pairs: list) -> list:
+    value: int
+    rest: list
+    seen = []
+    for value, *rest in pairs:
+        seen.append((value, rest))
+
+    return seen
+
+
+@typechecked
+def for_loop_later_annotation(values: list):
+    """The annotation is written inside the loop body, so it must not apply
+    retroactively to the loop target itself."""
+    for value in values:
+        value: int
+
+    return value
+
+
+@contextmanager
+def recording_manager(events: list, name: str, value: Any, suppress: bool = False):
+    events.append((name, "enter"))
+    try:
+        yield value
+    except BaseException as exc:
+        events.append((name, "exit", type(exc)))
+        if suppress:
+            return
+        raise
+    else:
+        events.append((name, "exit", None))
+
+
+@asynccontextmanager
+async def async_recording_manager(
+    events: list, name: str, value: Any, suppress: bool = False
+):
+    events.append((name, "enter"))
+    try:
+        yield value
+    except BaseException as exc:
+        events.append((name, "exit", type(exc)))
+        if suppress:
+            return
+        raise
+    else:
+        events.append((name, "exit", None))
+
+
+@typechecked
+def with_binding(first, second) -> tuple:
+    value: int
+    other: str
+    with first as value, second as other:
+        pass
+
+    return value, other
+
+
+@typechecked
+async def async_with_binding(first, second) -> tuple:
+    value: int
+    other: str
+    async with first as value, second as other:
+        pass
+
+    return value, other
+
+
+@typechecked
+def for_loop_attribute_target_binding(obj: DummyClass, values: list) -> None:
+    """A non-``Name`` loop target (here, an attribute target) can't be looked up in
+    the annotated-locals table, so it must be left uninstrumented rather than
+    crashing the transformer."""
+    for obj.bar in values:
+        pass
+
+
+# Module-level "for" and "with" targets must not be instrumented -- only
+# function-local bindings are checked.
+value: int
+for value in ["not an int, but this is module scope"]:  # noqa: B007
+    pass
+
+
+class ClassWithNestedEnum:
+    class NestedEnum(Enum):
+        value = 1
+
+    def __init__(self, value: NestedEnum = NestedEnum.value) -> None:
+        self.value = value
+
+
+class ClassWithLateNestedEnum:
+    def __init__(self, value: "NestedEnum") -> None:
+        self.value = value
+
+    class NestedEnum(Enum):
+        value = 1
+
+
+@typechecked
+def unpacking_assign_reusable(source):
+    x: int
+    x, y = z = source
+    return x, y, z

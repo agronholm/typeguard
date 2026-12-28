@@ -7,9 +7,6 @@
 .. image:: https://readthedocs.org/projects/typeguard/badge/?version=latest
   :target: https://typeguard.readthedocs.io/en/latest/?badge=latest
   :alt: Documentation
-.. image:: https://tidelift.com/badges/package/pypi/typeguard
-  :target: https://tidelift.com/subscription/pkg/pypi-typeguard
-  :alt: Tidelift
 
 This library provides run-time type checking for functions defined with
 `PEP 484 <https://www.python.org/dev/peps/pep-0484/>`_ argument (and return) type
@@ -56,6 +53,17 @@ Install the package from `PyPI <https://pypi.org/project/typeguard/>`_ with ``pi
 .. code-block:: bash
 
     pip install typeguard
+
+Comparison with static type checkers
+------------------------------------
+
+Static type checkers such as `mypy <https://mypy-lang.org/>`_ analyze source code
+without running it. The checks they perform depend on the available type information
+and the checker's configuration.
+
+Typeguard checks actual values when instrumented functions run or when you call
+``check_type()``. For example, you can check that data parsed from a JSON response
+matches the type your code expects.
 
 See the documentation_ for further information.
 
