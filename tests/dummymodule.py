@@ -1,6 +1,7 @@
 """Module docstring."""
 
 from contextlib import contextmanager
+from enum import Enum
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -104,6 +105,33 @@ class DummyClass(metaclass=Metaclass):
     @property
     def unannotated_property(self):
         return None
+
+
+@typechecked
+class BaseWithAnnotatedNew:
+    # This regression requires an explicit reference to the defining class.
+    def __new__(cls, other: "BaseWithAnnotatedNew") -> "BaseWithAnnotatedNew":  # noqa: PYI034
+        instance = object.__new__(cls)
+        instance.defining_class = BaseWithAnnotatedNew
+        return instance
+
+    def __init__(self, other) -> None:
+        pass
+
+
+class ChildWithAnnotatedNew(BaseWithAnnotatedNew):
+    pass
+
+
+@typechecked
+class EnumWithAnnotatedNew(Enum):
+    member = 1
+
+    # This regression requires an explicit reference to the defining class.
+    def __new__(cls, value: int) -> "EnumWithAnnotatedNew":  # noqa: PYI034
+        instance = object.__new__(cls)
+        instance._value_ = value
+        return instance
 
 
 def outer():
