@@ -718,6 +718,18 @@ def check_class(
         check_protocol(value, expected_class, (), memo)
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
+    elif is_typeddict(expected_class):
+        # A TypedDict can't be used with issubclass(), so compare the declared keys
+        if value is not expected_class and not (
+            is_typeddict(value)
+            and all(
+                value.__annotations__.get(key) == annotation
+                for key, annotation in expected_class.__annotations__.items()
+            )
+        ):
+            raise TypeCheckError(
+                f"is not a subclass of {qualified_name(expected_class)}"
+            )
     elif get_origin(expected_class) in (Union, UnionType):
         errors: dict[str, TypeCheckError] = {}
         try:

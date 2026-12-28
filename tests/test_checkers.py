@@ -691,6 +691,39 @@ class TestUserDictAndMappingProxy:
             ).match("is not an instance of int")
 
 
+class TestTypedDictClass:
+    def test_valid(self):
+        class Base(TypedDict):
+            a: int
+
+        class Child(Base):
+            b: str
+
+        check_type(Base, Type[Base])
+        check_type(Child, Type[Base])
+        check_type(Base, Type[Union[Base, str]])
+
+    @pytest.mark.parametrize("value", [int, dict])
+    def test_not_a_typeddict(self, value):
+        class Base(TypedDict):
+            a: int
+
+        pytest.raises(TypeCheckError, check_type, value, Type[Base]).match(
+            "is not a subclass of"
+        )
+
+    def test_incompatible_typeddict(self):
+        class Base(TypedDict):
+            a: int
+
+        class Other(TypedDict):
+            a: str
+
+        pytest.raises(TypeCheckError, check_type, Other, Type[Base]).match(
+            "is not a subclass of"
+        )
+
+
 class TestTypedDict:
     @pytest.mark.parametrize(
         "value, total, error_re",
