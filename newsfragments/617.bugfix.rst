@@ -1,0 +1,4 @@
+Fixed protocol checks rejecting compatible positional-or-keyword implementations of
+keyword-only parameters, and accepting extra mandatory keyword-only parameters when
+the protocol accepts arbitrary keywords
+(PR by @peterolkhov)
