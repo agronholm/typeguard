@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from textwrap import dedent
 from typing import (
+    Annotated,
     Any,
     AsyncGenerator,
     AsyncIterable,
@@ -785,3 +786,12 @@ class TestAssignmentExpression:
             match=r"value assigned to x \(str\) is not an instance of int",
         ):
             foo()
+
+
+def test_annotated_any():
+    @typechecked
+    def foo(x: Annotated[Any, "meta"]) -> Annotated[Any, "meta"]:
+        return x
+
+    assert foo(123) == 123
+    assert foo("abc") == "abc"
