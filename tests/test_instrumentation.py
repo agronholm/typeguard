@@ -1,4 +1,5 @@
 import asyncio
+import importlib
 import sys
 import warnings
 from importlib import import_module
@@ -8,15 +9,16 @@ from pathlib import Path
 import pytest
 from pytest import FixtureRequest
 
-from typeguard import TypeCheckError, config, install_import_hook, suppress_type_checks
+from typeguard import TypeCheckError, install_import_hook, suppress_type_checks
 from typeguard._importhook import OPTIMIZATION
 
 pytestmark = pytest.mark.filterwarnings("error:no type annotations present")
 this_dir = Path(__file__).parent
 dummy_module_path = this_dir / "dummymodule.py"
-cached_module_path = Path(
+instrumented_cached_module_path = Path(
     cache_from_source(str(dummy_module_path), optimization=OPTIMIZATION)
 )
+cached_module_path = Path(cache_from_source(str(dummy_module_path)))
 
 # This block here is to test the recipe mentioned in the user guide
 if "pytest" in sys.modules:
@@ -35,25 +37,56 @@ def method(request: FixtureRequest) -> str:
     return request.param
 
 
-@pytest.fixture(scope="module")
-def dummymodule(method: str):
-    config.debug_instrumentation = True
+def _fixture_module(name: str, method: str):
+    # config.debug_instrumentation = True
     sys.path.insert(0, str(this_dir))
     try:
-        sys.modules.pop("dummymodule", None)
-        if cached_module_path.exists():
-            cached_module_path.unlink()
-
+        # sys.modules.pop(name, None)
         if method == "typechecked":
-            return import_module("dummymodule")
+            if cached_module_path.exists():
+                cached_module_path.unlink()
 
-        with install_import_hook(["dummymodule"]):
-            with warnings.catch_warnings():
-                warnings.filterwarnings("error", module="typeguard")
-                module = import_module("dummymodule")
-                return module
+            if name in sys.modules:
+                module = import_module(name)
+                importlib.reload(module)
+            else:
+                module = import_module(name)
+            return module
+
+        if instrumented_cached_module_path.exists():
+            instrumented_cached_module_path.unlink()
+
+        with install_import_hook([name]), warnings.catch_warnings():
+            warnings.filterwarnings("error", module="typeguard")
+            if name in sys.modules:
+                module = import_module(name)
+                importlib.reload(module)
+            else:
+                module = import_module(name)
+            return module
     finally:
         sys.path.remove(str(this_dir))
+
+
+@pytest.fixture(scope="module")
+def dummymodule(method: str):
+    return _fixture_module("dummymodule", method)
+
+
+@pytest.fixture(scope="module")
+def deferredannos(method: str):
+    if sys.version_info < (3, 14):
+        raise pytest.skip("Deferred annotations are only supported in Python 3.14+")
+
+    return _fixture_module("deferredannos", method)
+
+
+@pytest.fixture(scope="module")
+def dummymodule_py312(method: str):
+    if sys.version_info < (3, 12):
+        raise pytest.skip("This test requires Python 3.12+")
+
+    return _fixture_module("dummymodule_py312", method)
 
 
 def test_type_checked_func(dummymodule):
@@ -66,16 +99,25 @@ def test_type_checked_func_error(dummymodule):
     )
 
 
+@pytest.mark.parametrize("value", [True, False])
+def test_typeis_return_valid(dummymodule, value):
+    assert dummymodule.typeis_func(value) is value
+
+
+@pytest.mark.parametrize("value", [1, "truthy", None])
+def test_typeis_return_invalid(dummymodule, value):
+    with pytest.raises(
+        TypeCheckError, match=r"the return value .* is not an instance of bool"
+    ):
+        dummymodule.typeis_func(value)
+
+
 def test_non_type_checked_func(dummymodule):
     assert dummymodule.non_type_checked_func("bah", 9) == "foo"
 
 
-def test_non_type_checked_decorated_func(dummymodule):
-    assert dummymodule.non_type_checked_func("bah", 9) == "foo"
-
-
 def test_typeguard_ignored_func(dummymodule):
-    assert dummymodule.non_type_checked_func("bah", 9) == "foo"
+    assert dummymodule.non_typeguard_checked_func("bah", 9) == "foo"
 
 
 def test_type_checked_method(dummymodule):
@@ -205,6 +247,16 @@ def test_builtin_generic_collections(dummymodule):
     )
 
 
+def test_empty_tuple(dummymodule):
+    assert dummymodule.empty_tuple(()) == ()
+
+
+def test_empty_tuple_fail(dummymodule):
+    pytest.raises(TypeCheckError, dummymodule.empty_tuple, (1,)).match(
+        r'argument "x" \(tuple\) is not an empty tuple'
+    )
+
+
 def test_paramspec(dummymodule):
     def foo(a: int, b: str, *, c: bytes) -> None:
         pass
@@ -228,6 +280,10 @@ def test_unpacking_assign(dummymodule):
     assert dummymodule.unpacking_assign() == (1, "foo")
 
 
+def test_unpacking_assign_single_item_tuple(dummymodule):
+    assert dummymodule.unpacking_assign_single_item_tuple() == "foo"
+
+
 def test_unpacking_assign_from_generator(dummymodule):
     assert dummymodule.unpacking_assign_generator() == (1, "foo")
 
@@ -242,12 +298,17 @@ def test_unpacking_assign_star_with_annotation(dummymodule):
 
 def test_unpacking_assign_star_no_annotation_success(dummymodule):
     assert dummymodule.unpacking_assign_star_no_annotation(
-        (1, b"abc", b"bah", "foo")
+        (1, b"abc", b"bah", b"xyzzy", b"1234", "foo")
     ) == (
         1,
-        [b"abc", b"bah"],
+        [b"abc", b"bah", b"xyzzy", b"1234"],
         "foo",
     )
+
+
+def test_attribute_assign_unpacking(dummymodule):
+    foo = dummymodule.DummyClass()
+    dummymodule.attribute_assign_unpacking(foo)
 
 
 def test_unpacking_assign_star_no_annotation_fail(dummymodule):
@@ -330,6 +391,7 @@ def test_literal_in_union(dummymodule):
 
 
 def test_typevar_forwardref(dummymodule):
+    print(f"id of typevar_forwardref: {id(dummymodule.typevar_forwardref):x}")
     instance = dummymodule.typevar_forwardref(dummymodule.DummyClass)
     assert isinstance(instance, dummymodule.DummyClass)
 
@@ -342,3 +404,60 @@ def test_suppress_annotated_assignment(dummymodule):
 def test_suppress_annotated_multi_assignment(dummymodule):
     with suppress_type_checks():
         assert dummymodule.multi_assign_single_value() == (6, 6, 6)
+
+
+class TestUsesForwardRef:
+    def test_success(self, deferredannos):
+        obj = deferredannos.NotYetDefined()
+        assert deferredannos.uses_forwardref(obj) is obj
+
+    def test_failure(self, deferredannos):
+        with pytest.raises(
+            TypeCheckError,
+            match=r'argument "x" \(int\) is not an instance of deferredannos.NotYetDefined',
+        ):
+            deferredannos.uses_forwardref(1)
+
+
+class TestParametrized:
+    def test_success_func(self, dummymodule_py312):
+        assert dummymodule_py312.parametrized_func(1, "2") == 1
+
+    def test_success_method(self, dummymodule_py312):
+        assert dummymodule_py312.ParametrizedClass[int]().method(1, "2") == 1
+
+    def test_failure_func(self, dummymodule_py312):
+        with pytest.raises(
+            TypeCheckError,
+            match=r'argument "y" \(int\) is not an instance of str',
+        ):
+            dummymodule_py312.parametrized_func(1, 2)
+
+    def test_failure_method(self, dummymodule_py312):
+        with pytest.raises(
+            TypeCheckError,
+            match=r'argument "y" \(int\) is not an instance of str',
+        ):
+            dummymodule_py312.ParametrizedClass[int]().method("str", 2)
+
+
+class TestTypeAlias:
+    def test_success(self, dummymodule_py312):
+        assert dummymodule_py312.func_using_type_alias([1, 2]) == 1
+
+    def test_failure(self, dummymodule_py312):
+        with pytest.raises(
+            TypeCheckError,
+            match=r'item 0 of argument "x" \(list\) is not an instance of int',
+        ):
+            dummymodule_py312.func_using_type_alias(["foo"])
+
+    def test_type_arg_success(self, dummymodule_py312):
+        assert dummymodule_py312.func_using_type_of_type_alias(list) is list
+
+    def test_type_arg_failure(self, dummymodule_py312):
+        with pytest.raises(
+            TypeCheckError,
+            match=r'argument "x" \(class dict\) is not a subclass of list',
+        ):
+            dummymodule_py312.func_using_type_of_type_alias(dict)

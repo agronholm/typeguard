@@ -34,10 +34,17 @@ class CollectionCheckStrategy(Enum):
     This has an effect on the following built-in checkers:
 
     * ``AbstractSet``
+    * ``ChainMap``
+    * ``Counter``
+    * ``defaultdict``
     * ``Dict``
+    * ``ItemsView``
+    * ``KeysView``
     * ``List``
     * ``Mapping``
+    * ``OrderedDict``
     * ``Set``
+    * ``ValuesView``
     * ``Tuple[<type>, ...]`` (arbitrarily sized tuples)
 
     Members:
@@ -91,8 +98,6 @@ class TypeCheckConfiguration:
 
          If set to ``True``, the code of modules or functions instrumented by typeguard
          is printed to ``sys.stderr`` after the instrumentation is done
-
-         Requires Python 3.9 or newer.
 
          Default: ``False``
     """

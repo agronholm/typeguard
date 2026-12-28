@@ -1,6 +1,6 @@
 [build-system]
 requires = [
-    "setuptools >= 64",
+    "setuptools >= 77",
     "setuptools_scm[toml] >= 6.4"
 ]
 build-backend = "setuptools.build_meta"
@@ -10,33 +10,39 @@ name = "typeguard"
 description = "Run-time type checker for Python"
 readme = "README.rst"
 authors = [{name = "Alex Grönholm", email = "alex.gronholm@nextday.fi"}]
-license = {text = "MIT"}
+maintainers = [
+    {name = "Jason R. Coombs", email = "jaraco@jaraco.com"},
+    {name = "André Théo LAURET", email = "andre.lauret@eclipse-technology.eu"},
+]
+license = "MIT"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
 ]
-requires-python = ">= 3.9"
+requires-python = ">= 3.10"
 dependencies = [
-    "importlib_metadata >= 3.6; python_version < '3.10'",
-    "typing_extensions >= 4.10.0",
+    "typing_extensions >= 4.14.0",
 ]
 dynamic = ["version"]
 
 [project.urls]
 Documentation = "https://typeguard.readthedocs.io/en/latest/"
-"Change log" = "https://typeguard.readthedocs.io/en/latest/versionhistory.html"
+"Change log" = "https://typeguard.readthedocs.io/en/latest/history.html"
 "Source code" = "https://github.com/agronholm/typeguard"
 "Issue tracker" = "https://github.com/agronholm/typeguard/issues"
 
-[project.optional-dependencies]
+[project.entry-points]
+pytest11 = {typeguard = "typeguard._pytest_plugin"}
+
+[dependency-groups]
 test = [
     "coverage[toml] >= 7",
     "pytest >= 7",
@@ -44,13 +50,11 @@ test = [
 ]
 doc = [
     "packaging",
+    "rst.linker >= 1.9",
     "Sphinx >= 7",
     "sphinx-autodoc-typehints >= 1.2.0",
     "sphinx-rtd-theme >= 1.3.0",
 ]
-
-[project.entry-points]
-pytest11 = {typeguard = "typeguard._pytest_plugin"}
 
 [tool.setuptools.package-data]
 typeguard = ["py.typed"]
@@ -58,56 +62,3 @@ typeguard = ["py.typed"]
 [tool.setuptools_scm]
 version_scheme = "post-release"
 local_scheme = "dirty-tag"
-
-[tool.pytest.ini_options]
-addopts = "--tb=short"
-testpaths = "tests"
-xfail_strict = true
-filterwarnings = ["error"]
-
-[tool.coverage.run]
-source = ["typeguard"]
-
-[tool.coverage.report]
-show_missing = true
-exclude_lines = [
-    "pragma: no cover",
-    "if TYPE_CHECKING:"
-]
-
-[tool.ruff]
-src = ["src"]
-
-[tool.ruff.lint]
-extend-select = [
-    "B0",           # flake8-bugbear
-    "I",            # isort
-    "PGH",          # pygrep-hooks
-    "UP",           # pyupgrade
-    "W",            # pycodestyle warnings
-]
-ignore = [
-    "S307",
-    "B008",
-    "UP006",
-    "UP035",
-]
-
-[tool.mypy]
-python_version = "3.11"
-strict = true
-pretty = true
-
-[tool.tox]
-env_list = ["py39", "py310", "py311", "py312", "py313"]
-skip_missing_interpreters = true
-
-[tool.tox.env_run_base]
-commands = [["coverage", "run", "-m", "pytest", { replace = "posargs", extend = true }]]
-package = "editable"
-extras = ["test"]
-
-[tool.tox.env.docs]
-depends = []
-extras = ["doc"]
-commands = [["sphinx-build", "-W", "-n", "docs", "build/sphinx"]]

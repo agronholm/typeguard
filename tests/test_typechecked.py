@@ -177,7 +177,6 @@ class TestGenerator:
             yield 1
             yield 2
 
-        pass
         gen = genfunc()
         next(gen)
         with pytest.raises(TypeCheckError) as exc:
@@ -556,7 +555,6 @@ def test_retain_dunder_attributes():
     assert foo.__defaults__ == ("foo",)
 
 
-@pytest.mark.skipif(sys.version_info < (3, 9), reason="Requires ast.unparse()")
 def test_debug_instrumentation(monkeypatch, capsys):
     monkeypatch.setattr("typeguard.config.debug_instrumentation", True)
 
@@ -564,19 +562,20 @@ def test_debug_instrumentation(monkeypatch, capsys):
     def foo(a: str) -> int:
         return 6
 
-    out, err = capsys.readouterr()
+    err = capsys.readouterr().err
     assert err == dedent(
         """\
         Source code of test_debug_instrumentation.<locals>.foo() after instrumentation:
         ----------------------------------------------
         def foo(a: str) -> int:
             from typeguard import TypeCheckMemo
-            from typeguard._functions import check_argument_types, check_return_type
+            from typeguard._functions import check_argument_types_internal, \
+check_return_type_internal
             memo = TypeCheckMemo(globals(), locals())
-            check_argument_types('test_debug_instrumentation.<locals>.foo', \
+            check_argument_types_internal('test_debug_instrumentation.<locals>.foo', \
 {'a': (a, str)}, memo)
-            return check_return_type('test_debug_instrumentation.<locals>.foo', 6, \
-int, memo)
+            return check_return_type_internal('test_debug_instrumentation.<locals>.foo', \
+6, int, memo)
         ----------------------------------------------
         """
     )
@@ -600,6 +599,27 @@ def test_return_type_annotation_refers_to_nonlocal():
         return Internal()
 
     assert isinstance(foo(), Internal)
+
+
+def test_falsy_nonlocal_annotation():
+    # A nonlocal referenced only in an annotation must be captured by value even
+    # when it is falsy; otherwise it is replaced by an unresolved ForwardRef and
+    # the generated checks are silently skipped.
+    class FalsyMeta(type):
+        def __bool__(cls) -> bool:
+            return False
+
+    class Internal(metaclass=FalsyMeta):
+        pass
+
+    @typechecked
+    def foo(x: Internal) -> Internal:
+        return x
+
+    with pytest.raises(TypeCheckError, match='argument "x"'):
+        foo(123)
+
+    assert isinstance(foo(Internal()), Internal)
 
 
 def test_existing_method_decorator():
@@ -642,7 +662,10 @@ def test_typechecked_disabled_in_optimized_mode(
     script_path = tmp_path / "code.py"
     script_path.write_text(code)
     process = subprocess.run(
-        [sys.executable, *flags, str(script_path)], env=envs, capture_output=True
+        [sys.executable, *flags, str(script_path)],
+        env=envs,
+        capture_output=True,
+        check=False,
     )
     assert process.returncode == expected_return_code
     if process.returncode == 1:
@@ -696,3 +719,76 @@ def test_duplicate_method():
     assert Foo().x(1) == "second"
     with pytest.raises(TypeCheckError):
         Foo().x("wrong")
+
+
+def test_duplicate_function():
+    @typechecked
+    def foo() -> list[int]:
+        return [x for x in range(5)]
+
+    foo1 = foo
+
+    @typechecked
+    def foo() -> list[int]:
+        return [x for x in range(5, 10)]
+
+    assert foo1() == [0, 1, 2, 3, 4]
+    assert foo() == [5, 6, 7, 8, 9]
+
+
+class TestAssignmentExpression:
+    def test_non_iterable_value(self):
+        @typechecked
+        def foo() -> int:
+            x: int = 0
+            if (x := 5) > 0:
+                pass
+
+            return x
+
+        assert foo() == 5
+
+    def test_value_is_not_consumed(self):
+        @typechecked
+        def foo() -> str:
+            x: str = "init"
+            if x := "abc":
+                pass
+
+            return x
+
+        assert foo() == "abc"
+
+    def test_annotated_argument(self):
+        @typechecked
+        def foo(x: str) -> str:
+            if x := "abc":
+                pass
+
+            return x
+
+        assert foo("init") == "abc"
+
+    def test_iterator_value_is_not_consumed(self):
+        @typechecked
+        def foo() -> Iterator[int]:
+            x: Iterator[int] = iter([])
+            if x := iter([1, 2, 3]):
+                pass
+
+            return x
+
+        assert list(foo()) == [1, 2, 3]
+
+    def test_bad_value_still_raises(self):
+        @typechecked
+        def foo() -> None:
+            x: int = 0
+            if (x := "not an int") is not None:  # noqa: F841
+                pass
+
+        with pytest.raises(
+            TypeCheckError,
+            match=r"value assigned to x \(str\) is not an instance of int",
+        ):
+            foo()
