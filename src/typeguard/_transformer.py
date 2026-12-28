@@ -784,6 +784,41 @@ class AnnotationTransformer(NodeTransformer):
 
         return self._visit_subscript(node)
 
+    def _visit_subscript_item(
+        self, origin: expr, item: expr, *, metadata: bool = False
+    ) -> expr | None:
+        resolved: expr | None = self.visit(item)
+        if (
+            resolved is None
+            or not isinstance(item, Constant)
+            or not isinstance(item.value, str)
+            or not isinstance(origin, Name)
+            or resolved is item
+            or self._memo.name_matches(origin, *self.type_substitutions)
+        ):
+            return resolved
+
+        # A string can be valid Python and still be data (e.g. fields["int"]).
+        # For simple names, check the runtime object without re-evaluating
+        # arbitrary expressions or looking up the string as a forward reference.
+        condition: expr = Call(
+            self.transformer._get_builtin_name("isinstance"),
+            [
+                deepcopy(origin),
+                self.transformer._get_import("collections.abc", "Mapping"),
+            ],
+            [],
+        )
+        if metadata:
+            is_annotated = ast.Compare(
+                deepcopy(origin),
+                [ast.Is()],
+                [self.transformer._get_import("typing", "Annotated")],
+            )
+            condition = ast.BoolOp(ast.Or(), [is_annotated, condition])
+
+        return copy_location(IfExp(condition, item, resolved), item)
+
     def _visit_subscript(self, node: Subscript) -> expr | None:
         # The subscript of typing(_extensions).Literal can be any arbitrary string, so
         # don't try to evaluate it as code
@@ -799,7 +834,12 @@ class AnnotationTransformer(NodeTransformer):
                 else:
                     items = cast(
                         typing.List[expr],
-                        [self.visit(item) for item in node.slice.elts],
+                        [
+                            self._visit_subscript_item(
+                                node.value, item, metadata=index > 0
+                            )
+                            for index, item in enumerate(node.slice.elts)
+                        ],
                     )
 
                 # If this is a Union and any of the items is Any, erase the entire
@@ -824,6 +864,21 @@ class AnnotationTransformer(NodeTransformer):
                         items[index] = self.transformer._get_import("typing", "Any")
 
                 node.slice.elts = items
+            elif (
+                isinstance(node.value, Name)
+                and isinstance(node.slice, Constant)
+                and isinstance(node.slice.value, str)
+                and not self._memo.name_matches(node.value, *literal_names)
+            ):
+                node.value = self.visit(node.value)
+                new_slice = self._visit_subscript_item(node.value, node.slice)
+                if new_slice is None:
+                    if self._memo.name_matches(node.value, "typing.Optional"):
+                        return None
+
+                    return node.value
+
+                node.slice = new_slice
             else:
                 self.generic_visit(node)
 
@@ -876,7 +931,14 @@ class AnnotationTransformer(NodeTransformer):
 
     def visit_Constant(self, node: Constant) -> Any:
         if isinstance(node.value, str) and not self._preserve_forward_refs:
-            expression = ast.parse(node.value, mode="eval")
+            try:
+                expression = ast.parse(node.value, mode="eval")
+            except SyntaxError:
+                if self._level == 1:
+                    raise
+
+                return node
+
             new_node = self.visit(expression)
             if new_node:
                 for subnode in walk(new_node.body):

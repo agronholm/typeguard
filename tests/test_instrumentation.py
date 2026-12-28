@@ -81,6 +81,12 @@ def dummymodule(method: str):
 
 
 @pytest.fixture(scope="module")
+def issue513(method: str):
+    yield _fixture_module("issue513", method)
+    del sys.modules["issue513"]
+
+
+@pytest.fixture(scope="module")
 def deferredannos(method: str):
     if sys.version_info < (3, 14):
         raise pytest.skip("Deferred annotations are only supported in Python 3.14+")
@@ -106,6 +112,55 @@ def test_type_checked_func_error(dummymodule):
     pytest.raises(TypeCheckError, dummymodule.type_checked_func, 2, "3").match(
         r'argument "y" \(str\) is not an instance of int'
     )
+
+
+def test_annotation_with_non_code_string(issue513):
+    assert issue513.annotated_by_string_key(1) == 1
+    pytest.raises(
+        TypeCheckError,
+        issue513.annotated_by_string_key,
+        "not an int",
+    ).match(r'argument "x" \(str\) is not an instance of int')
+    assert issue513.aliased_annotated(1) == 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "annotated_by_identifier",
+        "annotated_by_builtin_name",
+        "annotated_by_pair",
+        "aliased_annotated_identifier",
+    ],
+)
+def test_annotation_with_parseable_string_data(issue513, name):
+    func = getattr(issue513, name)
+    assert func(1) == 1
+    with pytest.raises(TypeCheckError, match="is not an instance of int"):
+        func("bad")
+
+
+def test_annotated_alias_keeps_literal_metadata(issue513, monkeypatch):
+    from typeguard import checker_lookup_functions
+
+    seen = []
+
+    def record_metadata(origin_type, args, extras):
+        if extras:
+            seen.append(extras)
+
+    monkeypatch.setattr(
+        "typeguard._checkers.checker_lookup_functions",
+        [record_metadata, *checker_lookup_functions],
+    )
+    issue513.aliased_annotated_identifier(1)
+    assert seen == [("label",)]
+
+
+def test_regular_string_forward_reference(issue513):
+    issue513.ordinary_forward_reference([1])
+    with pytest.raises(TypeCheckError, match="is not an instance of int"):
+        issue513.ordinary_forward_reference(["bad"])
 
 
 @pytest.mark.parametrize("value", [True, False])
