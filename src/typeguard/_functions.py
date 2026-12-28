@@ -125,7 +125,7 @@ def check_type(
         collection_check_strategy=collection_check_strategy,
     )
 
-    if _suppression.type_checks_suppressed or expected_type is Any:
+    if _suppression.is_suppressed() or expected_type is Any:
         return value
 
     frame = sys._getframe(1)
@@ -223,7 +223,7 @@ def check_argument_types_internal(
     arguments: dict[str, tuple[Any, Any]],
     memo: TypeCheckMemo,
 ) -> Literal[True]:
-    if _suppression.type_checks_suppressed:
+    if _suppression.is_suppressed():
         return True
 
     for argname, (value, annotation) in arguments.items():
@@ -282,7 +282,7 @@ def check_return_type_internal(
     annotation: Any,
     memo: TypeCheckMemo,
 ) -> T:
-    if _suppression.type_checks_suppressed:
+    if _suppression.is_suppressed():
         return retval
 
     annotation, seen = _resolve_annotation(annotation, memo)
@@ -320,7 +320,7 @@ def check_send_type(
     annotation: Any,
     memo: TypeCheckMemo,
 ) -> T:
-    if _suppression.type_checks_suppressed:
+    if _suppression.is_suppressed():
         return sendval
 
     annotation, seen = _resolve_annotation(annotation, memo)
@@ -353,7 +353,7 @@ def check_yield_type(
     annotation: Any,
     memo: TypeCheckMemo,
 ) -> T:
-    if _suppression.type_checks_suppressed:
+    if _suppression.is_suppressed():
         return yieldval
 
     annotation, seen = _resolve_annotation(annotation, memo)
@@ -383,7 +383,7 @@ def check_variable_assignment(
     groups: Sequence[list[tuple[str, Any]] | tuple[str, Any]],
     memo: TypeCheckMemo,
 ) -> Any:
-    if _suppression.type_checks_suppressed:
+    if _suppression.is_suppressed():
         return value
 
     value_to_return = value
