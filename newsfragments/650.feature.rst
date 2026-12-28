@@ -1,0 +1,2 @@
+Added type checking of the contents of ``UserDict`` and ``MappingProxyType``
+annotations; the key and value types were previously ignored
