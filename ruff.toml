@@ -1,0 +1,24 @@
+# local: rule changes belong to the separate linting alignment issue.
+src = ["src"]
+
+[per-file-target-version]
+"tests/dummymodule_py312.py" = "py312"
+
+[format]
+exclude = ["tests/mypy/negative.py"]
+
+[lint]
+extend-select = [
+    "B0",           # flake8-bugbear
+    "I",            # isort
+    "PGH",          # pygrep-hooks
+    "UP",           # pyupgrade
+    "W",            # pycodestyle warnings
+]
+ignore = [
+    "S307",
+    "B008",
+    "UP006",
+    "UP007",
+    "UP035",
+]
