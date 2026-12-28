@@ -1,0 +1,5 @@
+Added a new ``warn_on_unchecked_types`` configuration option (disabled by default).
+When enabled, the instrumenter emits an ``InstrumentationWarning`` for each type check
+it skips because the annotation refers to a name that is only available during static
+type checking (e.g. imported inside an ``if TYPE_CHECKING:`` block). A matching
+``--typeguard-warn-on-unchecked-types`` pytest option was also added
