@@ -52,11 +52,4 @@ jobs:
     permissions:
       contents: write
     steps:
-    - uses: actions/checkout@v7
-    - id: changelog
-      uses: agronholm/release-notes@v1
-      with:
-        path: docs/versionhistory.rst
     - uses: ncipollo/release-action@v1
-      with:
-        body: ${{ steps.changelog.outputs.changelog }}
