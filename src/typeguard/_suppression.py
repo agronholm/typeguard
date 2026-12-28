@@ -1,16 +1,35 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Generator
+from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import update_wrapper
-from threading import Lock
-from typing import ContextManager, ParamSpec, TypeVar, overload
+from inspect import isasyncgenfunction, iscoroutinefunction, isgeneratorfunction
+from typing import Any, Awaitable, ContextManager, ParamSpec, TypeVar, cast, overload
 
 P = ParamSpec("P")
 T = TypeVar("T")
 
-type_checks_suppressed = 0
-type_checks_suppress_lock = Lock()
+# Suppression is context-local: asyncio tasks run in separate contexts, so a
+# module-global counter would suppress checks in unrelated concurrent tasks.
+type_checks_suppressed: ContextVar[int] = ContextVar(
+    "type_checks_suppressed", default=0
+)
+
+
+def is_suppressed() -> bool:
+    """Return whether type checks are suppressed in the current context."""
+    return type_checks_suppressed.get() > 0
+
+
+@contextmanager
+def _suppression() -> Generator[None, None, None]:
+    """Activate suppression for the duration of this context, then restore it."""
+    token = type_checks_suppressed.set(type_checks_suppressed.get() + 1)
+    try:
+        yield
+    finally:
+        type_checks_suppressed.reset(token)
 
 
 @overload
@@ -39,41 +58,100 @@ def suppress_type_checks(
     When used as a decorator, all type checking is suppressed while the function is
     running.
 
-    Type checking will resume once no more context managers are active and no decorated
-    functions are running.
-
-    Both operating modes are thread-safe.
+    Exiting a scope restores the previous suppression state in the current context.
+    Existing asyncio tasks keep independent states. Tasks created inside a suppressed
+    scope normally inherit its state. A decorated generator suppresses checks during
+    each step, leaving its caller's state unchanged between yields.
 
     """
 
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
-        global type_checks_suppressed
-
-        with type_checks_suppress_lock:
-            type_checks_suppressed += 1
-
         assert func is not None
-        try:
+        with _suppression():
             return func(*args, **kwargs)
-        finally:
-            with type_checks_suppress_lock:
-                type_checks_suppressed -= 1
 
-    def cm() -> Generator[None, None, None]:
-        global type_checks_suppressed
+    async def async_wrapper(*args: P.args, **kwargs: P.kwargs) -> Any:
+        assert func is not None
+        with _suppression():
+            return await cast(Awaitable[Any], func(*args, **kwargs))
 
-        with type_checks_suppress_lock:
-            type_checks_suppressed += 1
+    def generator_wrapper(
+        *args: P.args, **kwargs: P.kwargs
+    ) -> Generator[Any, Any, Any]:
+        assert func is not None
+        gen = cast(Generator[Any, Any, Any], func(*args, **kwargs))
 
+        class SteppedGenerator:
+            """Delegate the generator protocol, suppressing only each step."""
+
+            def __iter__(self) -> SteppedGenerator:
+                return self
+
+            def __next__(self) -> Any:
+                with _suppression():
+                    return next(gen)
+
+            def send(self, value: Any) -> Any:
+                with _suppression():
+                    return gen.send(value)
+
+            def throw(self, *exc: Any) -> Any:
+                with _suppression():
+                    return gen.throw(*exc)
+
+            def close(self) -> None:
+                with _suppression():
+                    gen.close()
+
+        # yield from forwards throw() and close(), and returning its result
+        # preserves StopIteration.value from the wrapped generator.
+        return (yield from SteppedGenerator())
+
+    async def async_generator_wrapper(
+        *args: P.args, **kwargs: P.kwargs
+    ) -> AsyncGenerator[Any, Any]:
+        assert func is not None
+        gen = cast(AsyncGenerator[Any, Any], func(*args, **kwargs))
+        sent: Any = None
+        thrown: BaseException | None = None
         try:
-            yield
+            while True:
+                with _suppression():
+                    try:
+                        if thrown is None:
+                            value = await gen.asend(sent)
+                        else:
+                            value = await gen.athrow(thrown)
+                    except StopAsyncIteration:
+                        return
+
+                # Only forward exceptions injected at the suspended yield,
+                # not errors raised by the wrapped generator itself.
+                try:
+                    sent = yield value
+                except BaseException as exc:  # noqa: BLE001
+                    thrown = exc
+                else:
+                    thrown = None
         finally:
-            with type_checks_suppress_lock:
-                type_checks_suppressed -= 1
+            with _suppression():
+                await gen.aclose()
 
     if func is None:
         # Context manager mode
-        return contextmanager(cm)()
+        return _suppression()
+    elif iscoroutinefunction(func):
+        # Decorator mode, coroutine function
+        update_wrapper(async_wrapper, func)
+        return cast(Callable[P, T], async_wrapper)
+    elif isasyncgenfunction(func):
+        # Decorator mode, async generator function
+        update_wrapper(async_generator_wrapper, func)
+        return cast(Callable[P, T], async_generator_wrapper)
+    elif isgeneratorfunction(func):
+        # Decorator mode, generator function
+        update_wrapper(generator_wrapper, func)
+        return cast(Callable[P, T], generator_wrapper)
     else:
         # Decorator mode
         update_wrapper(wrapper, func)

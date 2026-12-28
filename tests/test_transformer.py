@@ -1,10 +1,13 @@
+import json
 import sys
 from ast import parse, unparse
+from pathlib import Path
 from textwrap import dedent
 
+import coverage
 import pytest
 
-from typeguard import TypeCheckError
+from typeguard import InstrumentationWarning, TypeCheckError
 from typeguard._transformer import TypeguardTransformer
 
 
@@ -28,6 +31,58 @@ def test_arguments_only() -> None:
             def foo(x: int) -> None:
                 memo = TypeCheckMemo(globals(), locals())
                 check_argument_types_internal('foo', {'x': (x, int)}, memo)
+        """
+        ).strip()
+    )
+
+
+def test_injected_import_aliased_when_function_binds_name() -> None:
+    # Regression test for #618: in import-hook mode the injected imports live
+    # at module level but are referenced from inside functions, so a name a
+    # function binds locally must be aliased instead of colliding with them.
+    node = parse(
+        dedent(
+            """
+            from typeguard import typechecked
+
+            @typechecked
+            def foo(x: int) -> int:
+                TypeCheckMemo = 5
+                return x
+
+            @typechecked
+            def bar(x: int) -> int:
+                try:
+                    raise ValueError
+                except ValueError as TypeCheckMemo:
+                    pass
+                return x
+            """
+        )
+    )
+    TypeguardTransformer().visit(node)
+    assert (
+        unparse(node)
+        == dedent(
+            """
+            from typeguard import TypeCheckMemo as TypeCheckMemo_
+            from typeguard._functions import check_argument_types_internal, check_return_type_internal
+            from typeguard import typechecked
+
+            def foo(x: int) -> int:
+                memo = TypeCheckMemo_(globals(), locals())
+                check_argument_types_internal('foo', {'x': (x, int)}, memo)
+                TypeCheckMemo = 5
+                return check_return_type_internal('foo', x, int, memo)
+
+            def bar(x: int) -> int:
+                memo = TypeCheckMemo_(globals(), locals())
+                check_argument_types_internal('bar', {'x': (x, int)}, memo)
+                try:
+                    raise ValueError
+                except ValueError as TypeCheckMemo:
+                    pass
+                return check_return_type_internal('bar', x, int, memo)
         """
         ).strip()
     )
@@ -931,6 +986,58 @@ class TestTypecheckingImport:
     Test that annotations imported conditionally on typing.TYPE_CHECKING are not used in
     run-time checks.
     """
+
+    def test_skipped_type_checks_recorded(self) -> None:
+        transformer = TypeguardTransformer()
+        transformer.visit(
+            parse(
+                dedent(
+                    """
+                    from typing import TYPE_CHECKING
+                    if TYPE_CHECKING:
+                        import typing
+                        from nonexistent import FooBar
+
+                    def foo(x: FooBar, y: typing.Collection) -> FooBar:
+                        return x
+
+                    def bar(x: list[FooBar]) -> int:
+                        return len(x)
+                    """
+                )
+            )
+        )
+        assert transformer.skipped_type_checks == {
+            ("FooBar", "foo"),
+            ("typing", "foo"),
+            ("FooBar", "bar"),
+        }
+
+    def test_warn_on_skipped_type_checks(self) -> None:
+        transformer = TypeguardTransformer()
+        transformer.visit(
+            parse(
+                dedent(
+                    """
+                    from typing import TYPE_CHECKING
+                    if TYPE_CHECKING:
+                        from nonexistent import FooBar
+
+                    def foo(x: FooBar) -> None:
+                        pass
+                    """
+                )
+            )
+        )
+        with pytest.warns(InstrumentationWarning) as warning_info:
+            transformer.warn_on_skipped_type_checks()
+
+        assert len(warning_info) == 1
+        assert str(warning_info[0].message) == (
+            "skipped type checking the annotation reference 'FooBar' in 'foo' because "
+            "'FooBar' is only available during static type checking (e.g. imported in "
+            "an 'if TYPE_CHECKING:' block)"
+        )
 
     def test_direct_references(self) -> None:
         node = parse(
@@ -2440,3 +2547,119 @@ def test_literal_wildcard_import() -> None:
             """
         ).strip()
     )
+
+
+SAMPLES = {
+    "two_functions": """
+        def foo(x: int) -> int:
+            return x
+
+
+        def bar(y: str) -> str | None:
+            if y:
+                return y
+            pass
+
+
+        foo(1)
+        bar("a")
+        bar("")
+        """,
+    "string_annotation": """
+        def foo(x: "int | str") -> "int | str":
+            if isinstance(x, int):
+                y = x
+
+            return x
+
+
+        foo(1)
+        """,
+    "overloads": """
+        from typing import overload
+
+
+        @overload
+        def foo(x: int) -> int: ...
+
+
+        @overload
+        def foo(x: str) -> str: ...
+
+
+        def foo(x: "int | str") -> "int | str":
+            return x
+
+
+        foo(1)
+        """,
+    "unreachable_tail": """
+        import decimal
+
+
+        class K:
+            def m(self, value: decimal.Decimal) -> decimal.Decimal:
+                if value:
+                    return value
+
+                raise ValueError("never reached")
+
+
+        K().m(decimal.Decimal(1))
+        """,
+}
+
+
+@pytest.fixture(params=list(SAMPLES))
+def sample(request: pytest.FixtureRequest) -> str:
+    return dedent(SAMPLES[request.param])
+
+
+def execute(source: str, filename: str, *, instrument: bool) -> None:
+    tree = parse(source)
+    if instrument:
+        TypeguardTransformer().visit(tree)
+
+    exec(compile(tree, filename, "exec"), {})  # noqa: S102
+
+
+def measure(path: Path, source: str, *, instrument: bool) -> coverage.Coverage:
+    path.write_text(source)
+    cov = coverage.Coverage(
+        data_file=None, branch=True, config_file=False, include=[str(path)]
+    )
+    cov.start()
+    try:
+        execute(source, str(path), instrument=instrument)
+    finally:
+        cov.stop()
+
+    return cov
+
+
+def measured_coverage(path: Path, source: str, *, instrument: bool) -> dict:
+    cov = measure(path, source, instrument=instrument)
+    report = path.with_suffix(".json")
+    cov.json_report(outfile=str(report))
+    (measured,) = json.loads(report.read_text())["files"].values()
+    return measured
+
+
+def test_instrumentation_reports_the_same_coverage(tmp_path: Path, sample: str) -> None:
+    plain = measured_coverage(tmp_path / "plain.py", sample, instrument=False)
+    instrumented = measured_coverage(
+        tmp_path / "instrumented.py", sample, instrument=True
+    )
+    assert instrumented == plain
+
+
+def test_instrumentation_keeps_every_line_and_arc(tmp_path: Path, sample: str) -> None:
+    plain = measure(tmp_path / "plain.py", sample, instrument=False).get_data()
+    instrumented = measure(
+        tmp_path / "instrumented.py", sample, instrument=True
+    ).get_data()
+    (plain_file,) = plain.measured_files()
+    (instrumented_file,) = instrumented.measured_files()
+
+    assert set(instrumented.lines(instrumented_file)) == set(plain.lines(plain_file))
+    assert set(plain.arcs(plain_file)) <= set(instrumented.arcs(instrumented_file))

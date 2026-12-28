@@ -1,3 +1,4 @@
-Fixed ``SyntaxError`` during instrumentation of annotations containing string
-subscript values that are not valid Python expressions
+Fixed instrumentation parsing non-code string subscripts as Python expressions.
+Preserve string keys on named mappings and string metadata on aliases of
+``Annotated`` even when those strings are valid Python identifiers
 (PR by @deepakganesh78)

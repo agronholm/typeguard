@@ -13,6 +13,7 @@ from typing import (
     Literal,
     ParamSpec,
     Sequence,
+    Set,
     Tuple,
     Type,
     TypedDict,
@@ -105,6 +106,21 @@ class DummyClass(metaclass=Metaclass):
     @property
     def unannotated_property(self):
         return None
+
+
+@typechecked
+class NewForwardRefBase:
+    def __new__(cls) -> "NewForwardRefBase":  # noqa: PYI034
+        instance = super().__new__(cls)
+        instance.class_name_resolved_to_base = (
+            NewForwardRefBase.__name__ == "NewForwardRefBase"
+        )
+        instance.class_name_resolved_to_subclass = NewForwardRefBase is cls
+        return instance
+
+
+class NewForwardRefSub(NewForwardRefBase):
+    pass
 
 
 @typechecked
@@ -332,6 +348,27 @@ def unpacking_assign_generator() -> Tuple[int, str]:
 
 
 @typechecked
+def unpacking_assign_chained() -> Tuple[int, str, Tuple[int, str]]:
+    x: int
+    x, y = z = (1, "foo")
+    return x, y, z
+
+
+@typechecked
+def unpacking_assign_chained_dict() -> Tuple[str, str, Dict[str, int]]:
+    x: str
+    x, y = z = {"a": 1, "b": 2}
+    return x, y, z
+
+
+@typechecked
+def unpacking_assign_chained_set() -> Tuple[int, Set[int]]:
+    x: int
+    (x,) = z = {1}
+    return x, z
+
+
+@typechecked
 def unpacking_assign_star_with_annotation() -> Tuple[int, List[bytes], str]:
     x: int
     z: str
@@ -444,6 +481,31 @@ def never_called(x: List["NonExistentType"]) -> List["NonExistentType"]:  # noqa
 # Regression test for #536 - forward reference evaluation on Python 3.14
 class ModuleLocalClass:
     """A class only available in this module's namespace, not the caller's."""
+
+
+# Regression test for #618 - in import-hook mode the injected imports live at
+# module level but are referenced from inside functions, so a name a function
+# binds locally must not collide with them.
+@typechecked
+def injected_name_shadowed_by_assignment(x: int) -> int:
+    TypeCheckMemo = 5  # noqa: F841
+    return x
+
+
+@typechecked
+def injected_name_shadowed_by_except(x: int) -> int:
+    try:
+        raise ValueError
+    except ValueError as TypeCheckMemo:  # noqa: F841
+        pass
+
+    return x
+
+
+@typechecked
+def injected_check_function_shadowed(x: int) -> int:
+    check_argument_types_internal = 5  # noqa: F841
+    return x
 
 
 class TypedDictWithForwardRef(TypedDict):
@@ -574,3 +636,10 @@ class ClassWithLateNestedEnum:
 
     class NestedEnum(Enum):
         value = 1
+
+
+@typechecked
+def unpacking_assign_reusable(source):
+    x: int
+    x, y = z = source
+    return x, y, z

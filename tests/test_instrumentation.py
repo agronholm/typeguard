@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 from pytest import FixtureRequest
 
-from typeguard import TypeCheckError, install_import_hook, suppress_type_checks
+from typeguard import (
+    TypeCheckError,
+    check_type,
+    install_import_hook,
+    suppress_type_checks,
+)
 from typeguard._importhook import OPTIMIZATION
 
 pytestmark = pytest.mark.filterwarnings("error:no type annotations present")
@@ -77,7 +82,8 @@ def dummymodule(method: str):
 
 @pytest.fixture(scope="module")
 def issue513(method: str):
-    return _fixture_module("issue513", method)
+    yield _fixture_module("issue513", method)
+    del sys.modules["issue513"]
 
 
 @pytest.fixture(scope="module")
@@ -116,6 +122,45 @@ def test_annotation_with_non_code_string(issue513):
         "not an int",
     ).match(r'argument "x" \(str\) is not an instance of int')
     assert issue513.aliased_annotated(1) == 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "annotated_by_identifier",
+        "annotated_by_builtin_name",
+        "annotated_by_pair",
+        "aliased_annotated_identifier",
+    ],
+)
+def test_annotation_with_parseable_string_data(issue513, name):
+    func = getattr(issue513, name)
+    assert func(1) == 1
+    with pytest.raises(TypeCheckError, match="is not an instance of int"):
+        func("bad")
+
+
+def test_annotated_alias_keeps_literal_metadata(issue513, monkeypatch):
+    from typeguard import checker_lookup_functions
+
+    seen = []
+
+    def record_metadata(origin_type, args, extras):
+        if extras:
+            seen.append(extras)
+
+    monkeypatch.setattr(
+        "typeguard._checkers.checker_lookup_functions",
+        [record_metadata, *checker_lookup_functions],
+    )
+    issue513.aliased_annotated_identifier(1)
+    assert seen == [("label",)]
+
+
+def test_regular_string_forward_reference(issue513):
+    issue513.ordinary_forward_reference([1])
+    with pytest.raises(TypeCheckError, match="is not an instance of int"):
+        issue513.ordinary_forward_reference(["bad"])
 
 
 @pytest.mark.parametrize("value", [True, False])
@@ -212,6 +257,12 @@ def test_local_class_instance(dummymodule):
     assert (
         instance.__class__.__qualname__ == "create_local_class_instance.<locals>.Inner"
     )
+
+
+def test_new_forward_ref_class_name_not_bound_to_subclass(dummymodule):
+    instance = dummymodule.NewForwardRefSub()
+    assert instance.class_name_resolved_to_base
+    assert not instance.class_name_resolved_to_subclass
 
 
 def test_contextmanager(dummymodule):
@@ -358,6 +409,18 @@ def test_unpacking_assign_list_target_mismatch(dummymodule):
 
 def test_unpacking_assign_from_generator(dummymodule):
     assert dummymodule.unpacking_assign_generator() == (1, "foo")
+
+
+def test_unpacking_assign_chained(dummymodule):
+    assert dummymodule.unpacking_assign_chained() == (1, "foo", (1, "foo"))
+
+
+def test_unpacking_assign_chained_dict(dummymodule):
+    assert dummymodule.unpacking_assign_chained_dict() == ("a", "b", {"a": 1, "b": 2})
+
+
+def test_unpacking_assign_chained_set(dummymodule):
+    assert dummymodule.unpacking_assign_chained_set() == (1, {1})
 
 
 def test_unpacking_assign_star_with_annotation(dummymodule):
@@ -669,6 +732,13 @@ class TestParametrized:
 
 
 class TestTypeAlias:
+    @pytest.mark.parametrize("name", ["Cyclic", "Indirect"])
+    def test_cyclic_class_alias(self, dummymodule_py312, name):
+        alias = getattr(dummymodule_py312, name)
+        assert check_type(int, type[alias]) is int
+        with pytest.raises(TypeCheckError, match="is not a class"):
+            check_type(1, type[alias])
+
     def test_success(self, dummymodule_py312):
         assert dummymodule_py312.func_using_type_alias([1, 2]) == 1
 
@@ -702,3 +772,15 @@ class TestTypeAlias:
             match=r'argument "x" \(class dict\) is not a subclass of list',
         ):
             dummymodule_py312.func_using_type_of_type_alias(dict)
+
+
+def test_unpacking_assign_preserves_reusable_iterables(dummymodule):
+    class Reusable:
+        def __iter__(self):
+            return iter((1, 2))
+
+    for source in ({"a": 1, "b": 2}.values(), Reusable()):
+        x, y, z = dummymodule.unpacking_assign_reusable(source)
+        assert (x, y) == (1, 2)
+        assert z is source
+        assert list(z) == [1, 2]
