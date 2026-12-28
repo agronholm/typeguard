@@ -93,10 +93,12 @@ class TypeCheckConfiguration:
     .. attribute:: collection_check_strategy
        :type: CollectionCheckStrategy
 
-         Specifies how thoroughly the contents of collections (list, dict, etc.) are
-         type checked.
+         Controls how many items of a collection are checked. The default only
+         checks the first item. Use ``ALL_ITEMS`` to check every item. The global
+         setting affects instrumented functions. For direct :func:`.check_type`
+         calls, pass ``collection_check_strategy`` to the function itself.
 
-         Default: ``ALL_ITEMS``
+         Default: ``FIRST_ITEM``
 
     .. attribute:: debug_instrumentation
        :type: bool
@@ -120,7 +122,7 @@ class TypeCheckConfiguration:
     forward_ref_policy: ForwardRefPolicy = ForwardRefPolicy.WARN
     typecheck_fail_callback: TypeCheckFailCallback | None = None
     collection_check_strategy: CollectionCheckStrategy = (
-        CollectionCheckStrategy.ALL_ITEMS
+        CollectionCheckStrategy.FIRST_ITEM
     )
     debug_instrumentation: bool = False
     warn_on_unchecked_types: bool = False

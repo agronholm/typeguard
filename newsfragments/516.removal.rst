@@ -1,5 +1,0 @@
-**BACKWARD INCOMPATIBLE** Changed the default collection check strategy to
-``ALL_ITEMS``. To restore sampling for instrumented functions, set
-``typeguard.config.collection_check_strategy`` to ``CollectionCheckStrategy.FIRST_ITEM``.
-Pass ``collection_check_strategy=CollectionCheckStrategy.FIRST_ITEM`` separately to
-direct ``check_type()`` calls, which do not use the global configuration.

@@ -21,7 +21,7 @@ external sources::
     import json
     from typing import List, TypedDict
 
-    from typeguard import check_type
+    from typeguard import CollectionCheckStrategy, check_type
 
     # Example contents of "people.json":
     # [
@@ -35,10 +35,31 @@ external sources::
         address: str
 
     with open("people.json") as f:
-        people = check_type(json.load(f), List[Person])
+        people = check_type(
+            json.load(f),
+            List[Person],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        )
 
 With this code, static type checkers will recognize the type of ``people`` to be
-``List[Person]``.
+``List[Person]``. The explicit strategy checks every person in the list. By
+default, Typeguard checks only the first item of a list, so an invalid value later
+in the list can go unnoticed.
+
+To check every item on repeated calls, bind the strategy with :func:`functools.partial`::
+
+    from functools import partial
+
+    from typeguard import CollectionCheckStrategy, check_type
+
+    check_all = partial(
+        check_type, collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS
+    )
+    check_all([1, "bad"], list[int])  # Raises TypeCheckError for item 1
+
+Setting ``typeguard.config.collection_check_strategy`` affects instrumented functions
+but has no effect on direct :func:`check_type` calls. Checking every item can take
+longer for large collections.
 
 By default, the error message only mentions the type of the value that failed the
 check (like ``int is not an instance of str``). If you're checking several values in a

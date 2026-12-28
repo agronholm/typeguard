@@ -1423,31 +1423,38 @@ class TestCollectionCheckStrategy:
             (collections.Counter({"a": 1, "b": "bad"}), Counter[str]),
         ],
     )
-    def test_default(self, value, annotation):
+    def test_default_and_full_check(self, value, annotation):
+        assert check_type(value, annotation) is value
         with pytest.raises(TypeCheckError):
-            check_type(value, annotation)
+            check_type(
+                value,
+                annotation,
+                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+            )
 
     def test_direct_check_ignores_global_strategy(self, monkeypatch):
         from typeguard import config
 
         monkeypatch.setattr(
-            config, "collection_check_strategy", CollectionCheckStrategy.FIRST_ITEM
+            config, "collection_check_strategy", CollectionCheckStrategy.ALL_ITEMS
         )
-        with pytest.raises(TypeCheckError):
-            check_type([1, "bad"], list[int])
 
-    def test_explicit_strategy_overrides_global(self, monkeypatch):
-        from typeguard import config
+        @typechecked
+        def validate(values: list[int]) -> None:
+            pass
 
-        monkeypatch.setattr(
-            config, "collection_check_strategy", CollectionCheckStrategy.FIRST_ITEM
-        )
+        values = [1, "bad"]
+        assert check_type(values, list[int]) is values
         with pytest.raises(TypeCheckError, match="item 1"):
-            check_type(
-                [1, "bad"],
-                list[int],
-                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
-            )
+            validate(values)
+
+    def test_default_does_not_visit_later_items(self):
+        class FirstOnly(list):
+            def __iter__(self):
+                yield 1
+                raise AssertionError("inspected more than the first item")
+
+        check_type(FirstOnly([1, 2]), list[int])
 
 
 class TestList:
