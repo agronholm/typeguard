@@ -5,9 +5,23 @@ from typing import Any
 from typeguard._config import TypeCheckConfiguration, global_config
 
 
-def _is_typeguard_internal(value: Any) -> bool:
-    module: str = getattr(value, "__module__", None) or ""
-    return module == "typeguard" or module.startswith("typeguard.")
+def _is_injected_binding(key: str, value: Any) -> bool:
+    # Do not probe proxy objects or trigger descriptors on user arguments.
+    name = key.rstrip("_")
+    if name not in _INJECTED_INTERNAL_KEYS:
+        return False
+
+    if name == "TypeCheckMemo":
+        return value is TypeCheckMemo
+    if name == "global_config":
+        return value is global_config
+
+    from . import _functions
+
+    return value is getattr(_functions, name) or (
+        name == "check_argument_types_internal"
+        and value is _functions.check_argument_types
+    )
 
 
 # Names instrumentation injects whose values are typeguard's own internals.
@@ -77,20 +91,16 @@ class TypeCheckMemo:
         # in the locals snapshot. They must not shadow the function's own
         # globals when forward references are resolved against these locals,
         # so entries pointing at typeguard's own internals are dropped.
-        # Scanning every value costs a getattr per entry on every call, which
-        # dominates a module-level check_type() loop over hundreds of globals,
-        # so only do it when an injected name (or an aliased variant of one)
-        # is actually present: otherwise a plain copy preserves the snapshot
-        # semantics with no per-value work.
-        # (Iterate over the small candidate set, not the locals dict:
-        # isdisjoint() would walk all of locals instead.)
-        if not any(key in locals for key in _INJECTED_INTERNAL_KEYS):
-            self.locals = dict(locals)
-        else:
-            self.locals = {
-                key: value
-                for key, value in locals.items()
-                if not _is_typeguard_internal(value)
-            }
+        # Retain the caller's mapping unless instrumentation has introduced
+        # bindings to remove. A full scan is unnecessary for ordinary mappings.
+        self.locals = locals
+        if any(key in locals for key in _INJECTED_INTERNAL_KEYS):
+            for key, value in locals.items():
+                if _is_injected_binding(key, value):
+                    if self.locals is locals:
+                        self.locals = dict(locals)
+
+                    del self.locals[key]
+
         self.self_type = self_type
         self.config = config

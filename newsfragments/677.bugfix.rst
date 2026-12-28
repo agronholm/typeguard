@@ -1,0 +1,4 @@
+Fixed ``IO``, ``IO[str]``, ``IO[bytes]``, ``TextIO`` and ``BinaryIO`` annotations
+rejecting the file objects returned by ``tempfile.NamedTemporaryFile``,
+``tempfile.SpooledTemporaryFile`` and (on Windows) ``tempfile.TemporaryFile``
+(PR by @N1d1as)

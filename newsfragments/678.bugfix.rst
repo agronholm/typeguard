@@ -1,0 +1,2 @@
+Fixed ``Annotated[Any, ...]`` crashing with ``TypeError`` and forward references
+wrapped in ``Annotated`` or ``TypeAliasType`` silently skipping type checking
