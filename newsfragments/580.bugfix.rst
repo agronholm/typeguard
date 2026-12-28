@@ -1,0 +1,2 @@
+Fixed ``Never`` and ``NoReturn`` being ignored when nested inside another type
+annotation

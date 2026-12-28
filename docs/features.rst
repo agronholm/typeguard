@@ -12,13 +12,19 @@ The following type checks are implemented in Typeguard:
 * Types of values returned from instrumented functions
 * Types of values yielded from instrumented generator functions
 * Types of values sent to instrumented generator functions
-* Types of values assigned to local variables within instrumented functions
+* Types of values assigned to local variables within instrumented functions,
+  including previously annotated names bound by ``for``, ``async for``,
+  ``with ... as`` and ``async with ... as``. These are checked right after Python
+  binds the target -- before the loop body runs, or before the next context
+  manager in the same ``with`` statement is entered.
 
 What does Typeguard NOT check?
 ------------------------------
 
 The following type checks are not yet supported in Typeguard:
 
+* Local variable bindings in exception handlers (``except ... as``), pattern
+  matching (``match``/``case``), imports (``import ... as``) and comprehensions
 * Types of values assigned to class or instance variables
 * Types of values assigned to global or nonlocal variables
 * Stubs defined with :func:`@overload <typing.overload>` (the implementation is checked
@@ -75,7 +81,7 @@ Special considerations for ``if TYPE_CHECKING:``
 ------------------------------------------------
 
 Both the import hook and :func:`@typechecked <typechecked>` avoid checking against
-anything imported in a module-level ``if TYPE_CHECKING:`` (or
+names defined or imported in a module-level ``if TYPE_CHECKING:`` (or
 ``if typing.TYPE_CHECKING:``) block, since those types will not be available at run
 time. Therefore, no errors or warnings are emitted for such annotations, even when they
 would normally not be found.
@@ -190,7 +196,8 @@ The following types from the standard library have specialized support:
      - Field values are typechecked
    * - | :class:`typing.Never`
        | :class:`typing.NoReturn`
-     - Supported in argument and return type annotations
+     - No value is compatible with either annotation, including when nested inside
+       another supported annotation
    * - :class:`typing.Protocol`
      - Run-time protocols are checked with :func:`isinstance`, others are ignored
    * - :class:`typing.Self`

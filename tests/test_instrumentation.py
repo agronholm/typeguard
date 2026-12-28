@@ -70,7 +70,9 @@ def _fixture_module(name: str, method: str):
 
 @pytest.fixture(scope="module")
 def dummymodule(method: str):
-    return _fixture_module("dummymodule", method)
+    yield _fixture_module("dummymodule", method)
+    # Don't leave the instrumented module cached for other test modules
+    del sys.modules["dummymodule"]
 
 
 @pytest.fixture(scope="module")
@@ -78,7 +80,8 @@ def deferredannos(method: str):
     if sys.version_info < (3, 14):
         raise pytest.skip("Deferred annotations are only supported in Python 3.14+")
 
-    return _fixture_module("deferredannos", method)
+    yield _fixture_module("deferredannos", method)
+    del sys.modules["deferredannos"]
 
 
 @pytest.fixture(scope="module")
@@ -86,7 +89,8 @@ def dummymodule_py312(method: str):
     if sys.version_info < (3, 12):
         raise pytest.skip("This test requires Python 3.12+")
 
-    return _fixture_module("dummymodule_py312", method)
+    yield _fixture_module("dummymodule_py312", method)
+    del sys.modules["dummymodule_py312"]
 
 
 def test_type_checked_func(dummymodule):
@@ -137,6 +141,31 @@ def test_type_checked_staticmethod(dummymodule):
     pytest.raises(
         TypeCheckError, dummymodule.DummyClass.type_checked_staticmethod, "bah", 9
     ).match(r'argument "x" \(str\) is not an instance of int')
+
+
+def test_new_keeps_defining_class_binding(dummymodule):
+    """Regression test for #578."""
+    base = object.__new__(dummymodule.BaseWithAnnotatedNew)
+    instance = dummymodule.ChildWithAnnotatedNew(base)
+
+    assert instance.defining_class is dummymodule.BaseWithAnnotatedNew
+
+
+def test_new_checks_defining_class_without_class_cell(dummymodule):
+    """Regression test for the decorator-mode class cell handling in #578."""
+    pytest.raises(
+        TypeCheckError,
+        dummymodule.BaseWithAnnotatedNew.__new__,
+        dummymodule.ChildWithAnnotatedNew,
+        object(),
+    ).match(
+        r'argument "other" \(object\) is not an instance of '
+        r"dummymodule\.BaseWithAnnotatedNew"
+    )
+
+
+def test_new_explicit_class_name_during_enum_construction(dummymodule):
+    assert dummymodule.EnumWithAnnotatedNew.member.value == 1
 
 
 def test_inner_class_method(dummymodule, method):
@@ -290,6 +319,28 @@ def test_unpacking_assign_single_item_tuple(dummymodule):
     assert dummymodule.unpacking_assign_single_item_tuple() == "foo"
 
 
+def test_unpacking_assign_nested_target(dummymodule):
+    assert dummymodule.unpacking_assign_nested_target() == (1, 2, 3)
+
+
+def test_unpacking_assign_nested_target_mismatch(dummymodule):
+    with pytest.raises(
+        TypeCheckError, match=r"value assigned to x \(str\) is not an instance of int"
+    ):
+        dummymodule.unpacking_assign_nested_target_mismatch()
+
+
+def test_unpacking_assign_list_target(dummymodule):
+    assert dummymodule.unpacking_assign_list_target() == (1, "foo")
+
+
+def test_unpacking_assign_list_target_mismatch(dummymodule):
+    with pytest.raises(
+        TypeCheckError, match=r"value assigned to x \(str\) is not an instance of int"
+    ):
+        dummymodule.unpacking_assign_list_target_mismatch()
+
+
 def test_unpacking_assign_from_generator(dummymodule):
     assert dummymodule.unpacking_assign_generator() == (1, "foo")
 
@@ -322,6 +373,141 @@ def test_unpacking_assign_star_no_annotation_fail(dummymodule):
         TypeCheckError, match=r"value assigned to z \(bytes\) is not an instance of str"
     ):
         dummymodule.unpacking_assign_star_no_annotation((1, b"abc", b"bah", b"foo"))
+
+
+def test_for_loop_binding(dummymodule):
+    assert dummymodule.for_loop_binding([1, 2, 3]) == [1, 2, 3]
+
+
+def test_for_loop_binding_fail(dummymodule):
+    with pytest.raises(
+        TypeCheckError,
+        match=r"value assigned to value \(str\) is not an instance of int",
+    ):
+        dummymodule.for_loop_binding([1, "bad"])
+
+
+def test_async_for_loop_binding(dummymodule):
+    async def values():
+        for v in (1, 2):
+            yield v
+
+    assert asyncio.run(dummymodule.async_for_loop_binding(values())) == [1, 2]
+
+
+def test_async_for_loop_binding_fail(dummymodule):
+    async def values():
+        for v in (1, "bad"):
+            yield v
+
+    pytest.raises(
+        TypeCheckError, asyncio.run, dummymodule.async_for_loop_binding(values())
+    ).match(r"value assigned to value \(str\) is not an instance of int")
+
+
+def test_for_loop_unpacking_binding(dummymodule):
+    assert dummymodule.for_loop_unpacking_binding([(1, "a", "b")]) == [(1, ["a", "b"])]
+
+
+def test_for_loop_unpacking_binding_fail(dummymodule):
+    with pytest.raises(
+        TypeCheckError,
+        match=r"value assigned to value \(str\) is not an instance of int",
+    ):
+        dummymodule.for_loop_unpacking_binding([("bad", "a")])
+
+
+def test_for_loop_later_annotation_not_retroactive(dummymodule):
+    """A ``value: int`` annotation inside the loop body must not retroactively
+    apply to the loop target bound before it, so a non-int value must pass through
+    unchecked (regression test for #586)."""
+    assert dummymodule.for_loop_later_annotation(["unchecked"]) == "unchecked"
+
+
+def test_with_binding(dummymodule):
+    events: list = []
+    first = dummymodule.recording_manager(events, "first", 1)
+    second = dummymodule.recording_manager(events, "second", "ok")
+    assert dummymodule.with_binding(first, second) == (1, "ok")
+    assert events == [
+        ("first", "enter"),
+        ("second", "enter"),
+        ("second", "exit", None),
+        ("first", "exit", None),
+    ]
+
+
+def test_with_binding_first_target_fails_before_second_manager_entered(dummymodule):
+    """If the first ``as`` target's check fails, the second context manager must
+    never be entered at all -- it's equivalent to nested ``with`` blocks (regression
+    test for #586)."""
+    events: list = []
+    first = dummymodule.recording_manager(events, "first", "bad")
+    second = dummymodule.recording_manager(events, "second", "ok")
+    with pytest.raises(
+        TypeCheckError,
+        match=r"value assigned to value \(str\) is not an instance of int",
+    ):
+        dummymodule.with_binding(first, second)
+
+    assert events == [("first", "enter"), ("first", "exit", TypeCheckError)]
+
+
+def test_with_binding_second_target_fails(dummymodule):
+    events: list = []
+    first = dummymodule.recording_manager(events, "first", 1)
+    second = dummymodule.recording_manager(events, "second", 2)
+    with pytest.raises(
+        TypeCheckError,
+        match=r"value assigned to other \(int\) is not an instance of str",
+    ):
+        dummymodule.with_binding(first, second)
+
+    assert events == [
+        ("first", "enter"),
+        ("second", "enter"),
+        ("second", "exit", TypeCheckError),
+        ("first", "exit", TypeCheckError),
+    ]
+
+
+def test_async_with_binding(dummymodule):
+    events: list = []
+    first = dummymodule.async_recording_manager(events, "first", 1)
+    second = dummymodule.async_recording_manager(events, "second", "ok")
+    assert asyncio.run(dummymodule.async_with_binding(first, second)) == (1, "ok")
+    assert events == [
+        ("first", "enter"),
+        ("second", "enter"),
+        ("second", "exit", None),
+        ("first", "exit", None),
+    ]
+
+
+def test_async_with_binding_fail(dummymodule):
+    events: list = []
+    first = dummymodule.async_recording_manager(events, "first", "bad")
+    second = dummymodule.async_recording_manager(events, "second", "ok")
+    pytest.raises(
+        TypeCheckError, asyncio.run, dummymodule.async_with_binding(first, second)
+    ).match(r"value assigned to value \(str\) is not an instance of int")
+    assert events == [("first", "enter"), ("first", "exit", TypeCheckError)]
+
+
+def test_for_loop_attribute_target_binding_not_instrumented(dummymodule):
+    """A non-``Name`` loop target is left uninstrumented rather than crashing the
+    transformer or the running function."""
+    obj = dummymodule.DummyClass()
+    dummymodule.for_loop_attribute_target_binding(obj, [1, "two", 3.0])
+    assert obj.bar == 3.0
+
+
+def test_module_level_for_loop_not_instrumented(dummymodule):
+    """A module-scope ``for`` target must not be instrumented -- only checks
+    inside functions are supported. ``dummymodule`` itself has one that binds an
+    ``int``-annotated name to a non-int value; successfully importing it (done by
+    the fixture) is the test."""
+    assert dummymodule.value == "not an int, but this is module scope"
 
 
 class TestOptionsOverride:
@@ -385,6 +571,26 @@ class TestGuardedType:
 
     def test_subscript_nested(self, dummymodule):
         assert dummymodule.guarded_type_hint_subscript_nested(["foo"]) == ["foo"]
+
+    def test_class_and_else(self, dummymodule):
+        assert dummymodule.guarded_type_hint_class_and_else({"k": 1}) == {
+            "x": 1,
+            "y": 2,
+        }
+        with pytest.raises(
+            TypeCheckError,
+            match=r'argument "x" \(int\) is not a dict',
+        ):
+            dummymodule.guarded_type_hint_class_and_else(1)
+
+    def test_stubbed_class_then_defined(self, dummymodule):
+        obj = dummymodule.StubbedThenDefined()
+        assert dummymodule.takes_stubbed_then_defined(obj) is obj
+        with pytest.raises(
+            TypeCheckError,
+            match=r'argument "x" \(int\) is not an instance of dummymodule.StubbedThenDefined',
+        ):
+            dummymodule.takes_stubbed_then_defined(1)
 
 
 def test_literal(dummymodule):
@@ -450,6 +656,10 @@ class TestParametrized:
 class TestTypeAlias:
     def test_success(self, dummymodule_py312):
         assert dummymodule_py312.func_using_type_alias([1, 2]) == 1
+
+    def test_guarded_type_alias(self, dummymodule_py312):
+        sentinel = object()
+        assert dummymodule_py312.func_using_guarded_type_alias(sentinel) is sentinel
 
     def test_failure(self, dummymodule_py312):
         with pytest.raises(
