@@ -43,6 +43,7 @@ from typing import (
     MutableSequence,
     MutableSet,
     NamedTuple,
+    NewType,
     NoReturn,
     Optional,
     OrderedDict,
@@ -1419,8 +1420,13 @@ class TestCollectionCheckStrategy:
         "value, annotation",
         [
             ([1, "bad"], list[int]),
+            ([1, "bad"], Sequence[int]),
+            ((1, "bad"), Sequence[int]),
+            ({"a": 1, "b": "bad"}, dict[str, int]),
+            (deque([1, "bad"]), Deque[int]),
             (deque([1, "bad"]), deque[int]),
             (collections.Counter({"a": 1, "b": "bad"}), Counter[str]),
+            (collections.Counter({"a": 1, "b": "bad"}), collections.Counter[str]),
         ],
     )
     def test_default_and_full_check(self, value, annotation):
@@ -1432,7 +1438,7 @@ class TestCollectionCheckStrategy:
                 collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
             )
 
-    def test_direct_check_ignores_global_strategy(self, monkeypatch):
+    def test_global_strategy_and_explicit_override(self, monkeypatch):
         from typeguard import config
 
         monkeypatch.setattr(
@@ -1443,8 +1449,13 @@ class TestCollectionCheckStrategy:
         def validate(values: list[int]) -> None:
             pass
 
+        @typechecked(collection_check_strategy=CollectionCheckStrategy.FIRST_ITEM)
+        def sample(values: list[int]) -> None:
+            pass
+
         values = [1, "bad"]
         assert check_type(values, list[int]) is values
+        sample(values)
         with pytest.raises(TypeCheckError, match="item 1"):
             validate(values)
 
@@ -2532,6 +2543,20 @@ class TestType:
 
     def test_annotated_union(self):
         check_type(int, type[Annotated[Union[int, str], "meta"]])
+
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            pytest.param(type[NewType("UserId", int)], id="plain"),
+            pytest.param(type[NewType("Nested", NewType("UserId", int))], id="nested"),
+            pytest.param(type[Union[str, NewType("UserId", int)]], id="union"),
+            pytest.param(type[Annotated[NewType("UserId", int), "m"]], id="outer"),
+            pytest.param(type[NewType("UserId", Annotated[int, "m"])], id="inner"),
+        ],
+    )
+    def test_newtype(self, annotation):
+        check_type(int, annotation)
+        pytest.raises(TypeCheckError, check_type, bytes, annotation)
 
     @pytest.mark.parametrize(
         "alias_value",
