@@ -352,3 +352,108 @@ def test_warn_on_unchecked_types(monkeypatch):
         "'Imaginary'" in message and "guarded_type_hint_plain" in message
         for message in messages
     )
+
+
+@pytest.mark.parametrize(
+    "imports, guard",
+    [
+        ("from typing import TYPE_CHECKING", "TYPE_CHECKING"),
+        ("from typing import TYPE_CHECKING as TC", "TC"),
+        ("import typing as t", "t.TYPE_CHECKING"),
+        ("import typing_extensions", "typing_extensions.TYPE_CHECKING"),
+    ],
+)
+def test_include_type_checking(tmp_path, monkeypatch, imports, guard):
+    name = "guarded_import"
+    (tmp_path / f"{name}.py").write_text(
+        f"""from __future__ import annotations
+{imports}
+
+def unrelated():
+    TYPE_CHECKING = TC = t = typing_extensions = False
+
+if {guard}:
+    from collections.abc import Sequence
+    branch = 'static'
+else:
+    branch = 'normal'
+
+def accept(value: Sequence[int]) -> None:
+    pass
+
+def nested():
+    if {guard}:
+        raise AssertionError('not at module level')
+"""
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    # A cached module from one mode must not affect the other one.
+    for enabled in (False, True, False):
+        with install_import_hook(name, include_type_checking=enabled):
+            module = import_module(name)
+        try:
+            assert module.branch == ("static" if enabled else "normal")
+            module.nested()
+            module.accept([1])
+            if enabled:
+                with pytest.raises(TypeCheckError):
+                    module.accept(["x"])
+            else:
+                module.accept(["x"])
+        finally:
+            del sys.modules[name]
+
+
+def test_include_type_checking_shadowed(tmp_path, monkeypatch):
+    name = "shadowed_guard"
+    (tmp_path / f"{name}.py").write_text(
+        """from typing import TYPE_CHECKING as flag
+flag = False
+if flag:
+    raise AssertionError('reassigned flag')
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    raise AssertionError('unrelated flag')
+
+from typing import TYPE_CHECKING as bound
+for bound in [False]:
+    pass
+if bound:
+    raise AssertionError('loop variable')
+
+import typing as t
+if t.TYPE_CHECKING and True:
+    raise AssertionError('compound condition')
+"""
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with install_import_hook(name, include_type_checking=True):
+        import_module(name)
+    del sys.modules[name]
+
+
+def test_include_type_checking_missing_import(tmp_path, monkeypatch):
+    name = "optional_import"
+    (tmp_path / f"{name}.py").write_text(
+        """from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    import _missing_typeguard_dependency
+"""
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with (
+        install_import_hook(name, include_type_checking=True),
+        pytest.raises(ModuleNotFoundError, match="_missing_typeguard_dependency"),
+    ):
+        import_module(name)
+
+    assert name not in sys.modules
+    with install_import_hook(name):
+        import_module(name)
+    del sys.modules[name]
+
+
+def test_include_type_checking_requires_explicit_target():
+    with pytest.raises(ValueError, match="explicit package"):
+        install_import_hook(include_type_checking=True)
