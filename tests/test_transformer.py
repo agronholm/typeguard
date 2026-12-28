@@ -1,14 +1,59 @@
+import ast
 import json
 import sys
 from ast import parse, unparse
 from pathlib import Path
 from textwrap import dedent, indent
+from unittest.mock import patch
 
 import coverage
 import pytest
 
 from typeguard import InstrumentationWarning, TypeCheckError
-from typeguard._transformer import TypeguardTransformer
+from typeguard._transformer import (
+    TypeguardTransformer,
+    collect_all_names,
+    collect_module_names,
+)
+
+
+def test_forward_reference_names() -> None:
+    node = parse(
+        """
+'TypeCheckMemo'
+'None'
+'del'
+'not valid!'
+'list[mod.Item] | Other'
+'\N{KELVIN SIGN}lass'
+
+def f(x: 'TypeCheckMemo') -> 'dict[str, Value]':
+    pass
+"""
+    )
+    func = node.body[-1]
+    assert isinstance(func, ast.FunctionDef)
+    with patch.object(ast, "parse", wraps=parse) as parser:
+        assert collect_module_names(node) == {
+            "TypeCheckMemo",
+            "list",
+            "mod",
+            "Other",
+            "Klass",
+            "f",
+        }
+        assert collect_all_names(func) == {
+            "f",
+            "x",
+            "TypeCheckMemo",
+            "dict",
+            "str",
+            "Value",
+        }
+
+    # A module can contain thousands of plain words. Only parse expressions
+    # and non-ASCII identifiers, which are normalized by the Python parser.
+    assert "TypeCheckMemo" not in [call.args[0] for call in parser.call_args_list]
 
 
 def test_arguments_only() -> None:
