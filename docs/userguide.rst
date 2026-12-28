@@ -50,6 +50,26 @@ row, you can pass ``argname`` to make it clear which one failed::
         # Raises TypeCheckError: settings['timeout'] (str) is not an instance of int
         check_type(settings[key], expected_type, argname=f"settings[{key!r}]")
 
+Excluding booleans from numeric values
+---------------------------------------
+
+Python treats ``bool`` as a subclass of ``int``. Typeguard accepts booleans for
+``int``, ``float`` and ``complex`` by default. To reject booleans for a particular
+value, mark that numeric annotation with :class:`NoBool`::
+
+    from typing import Annotated
+
+    from typeguard import NoBool, check_type
+
+    Count = Annotated[int, NoBool]
+    check_type(0, Count)      # Accepted
+    check_type(False, Count)  # Raises TypeCheckError
+
+The same annotation works with :func:`@typechecked <typechecked>`. To check the
+elements of a list, annotate the element type (``list[Count]``). The marker does
+not change static typing. For example, an integer still satisfies
+``Annotated[float, NoBool]``.
+
 Using the decorator
 -------------------
 

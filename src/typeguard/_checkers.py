@@ -984,6 +984,27 @@ def check_sentinel(
         raise TypeCheckError(f"is not {origin_type!r}")
 
 
+class NoBool:
+    """
+    Optional metadata for :class:`typing.Annotated` to exclude booleans from an
+    ``int``, ``float`` or ``complex`` annotation, for example ``Annotated[int, NoBool]``.
+    This only affects run-time checks on the annotated number.
+    """
+
+
+def check_number_without_bool(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if isinstance(value, bool):
+        raise TypeCheckError("is a boolean, which is excluded by NoBool")
+
+    # Delegate to the ordinary numeric check without the metadata.
+    check_type_internal(value, origin_type, memo)
+
+
 def check_number(
     value: Any,
     origin_type: Any,
@@ -1806,6 +1827,13 @@ else:
 def builtin_checker_lookup(
     origin_type: Any, args: tuple[Any, ...], extras: tuple[Any, ...]
 ) -> TypeCheckerCallable | None:
+    if (
+        extras
+        and (origin_type is int or origin_type is float or origin_type is complex)
+        and any(extra is NoBool or type(extra) is NoBool for extra in extras)
+    ):
+        return check_number_without_bool
+
     checker = origin_type_checkers.get(origin_type)
     if checker is not None:
         return checker

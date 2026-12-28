@@ -77,6 +77,7 @@ from typing_extensions import (
 from typeguard import (
     CollectionCheckStrategy,
     ForwardRefPolicy,
+    NoBool,
     TypeCheckConfiguration,
     TypeCheckError,
     TypeCheckMemo,
@@ -357,6 +358,78 @@ class TestLiteral:
         pytest.raises(TypeError, check_type, 4, Literal[1, 1.1]).match(
             r"Illegal literal value: 1.1$"
         )
+
+
+class TestNumber:
+    @pytest.mark.parametrize("number_type", [int, float, complex])
+    @pytest.mark.parametrize("value", [False, True])
+    def test_bool_is_a_number_by_default(self, number_type, value):
+        assert check_type(value, number_type) is value
+        assert check_type(value, Annotated[number_type, "other"]) is value
+
+    def test_bool_and_int_remain_distinct(self):
+        assert check_type(True, bool) is True
+        assert check_type(bool, type[int]) is bool
+        with pytest.raises(TypeCheckError):
+            check_type(1, bool)
+
+    @pytest.mark.parametrize("number_type", [int, float, complex])
+    @pytest.mark.parametrize("value", [False, True])
+    def test_explicit_no_bool(self, number_type, value):
+        with pytest.raises(TypeCheckError, match="is a boolean"):
+            check_type(value, Annotated[number_type, "other", NoBool])
+
+        assert check_type(value, number_type) is value
+
+    @pytest.mark.parametrize(
+        "number_type, value",
+        [
+            (int, 0),
+            (float, 1),
+            (float, 1.5),
+            (complex, 1),
+            (complex, 1.5),
+            (complex, 1j),
+        ],
+    )
+    def test_no_bool_allows_numbers(self, number_type, value):
+        assert check_type(value, Annotated[number_type, NoBool]) is value
+
+    @pytest.mark.parametrize(
+        "number_type, value", [(int, 1.5), (float, 1j), (complex, "1")]
+    )
+    def test_no_bool_rejects_wrong_type(self, number_type, value):
+        with pytest.raises(TypeCheckError):
+            check_type(value, Annotated[number_type, NoBool])
+
+    def test_no_bool_does_not_compare_unrelated_metadata(self):
+        class Metadata:
+            def __eq__(self, other):
+                raise AssertionError("unexpected metadata comparison")
+
+        assert check_type(True, Annotated[int, Metadata()]) is True
+        with pytest.raises(TypeCheckError, match="excluded by NoBool"):
+            check_type(False, Annotated[int, Metadata(), NoBool])
+
+    def test_no_bool_in_collection(self):
+        with pytest.raises(TypeCheckError, match="item 1 .*is a boolean"):
+            check_type(
+                [1, False],
+                list[Annotated[int, NoBool]],
+                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+            )
+
+    def test_no_bool_in_union(self):
+        assert check_type(True, Annotated[int, NoBool] | bool) is True
+
+    def test_no_bool_decorated(self):
+        @typechecked
+        def accepts_non_bool(x: Annotated[float, NoBool()]) -> float:
+            return x
+
+        assert accepts_non_bool(1) == 1
+        with pytest.raises(TypeCheckError, match='argument "x".*is a boolean'):
+            accepts_non_bool(True)
 
 
 class TestMapping:
