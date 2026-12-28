@@ -186,6 +186,36 @@ Here's how to use them::
    may no longer be around anymore, as it is only bound to the closure of the enclosing function.
    For this reason, it is recommended to use ``@typechecked`` instead for nested functions.
 
+Checking generic base classes
+-----------------------------
+
+A subclass can bind a type variable to a concrete type. To check that binding
+in an inherited method, enable ``check_generic_bases`` on the base class or
+on individual methods::
+
+    from typing import Generic, TypeVar
+
+    from typeguard import typechecked
+
+    T = TypeVar("T")
+
+    class Box(Generic[T]):
+        @typechecked(check_generic_bases=True)
+        def __init__(self, value: T) -> None:
+            self.value = value
+
+    class IntBox(Box[int]):
+        pass
+
+    IntBox(1)    # Accepted
+    IntBox("x")  # Raises TypeCheckError
+
+The option is off by default. It uses concrete types in the bases of the
+actual subclass. Instantiating ``Box[int]`` directly does not make the type
+argument available during initialization. Unresolved or conflicting bindings
+retain the ordinary bound and constraint checks.
+
+
 Using the import hook
 ---------------------
 

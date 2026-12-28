@@ -883,6 +883,43 @@ def check_instance(
         raise TypeCheckError(f"is not an instance of {qualified_name(origin_type)}")
 
 
+def _generic_base_argument(cls: type, variable: TypeVar) -> Any:
+    """Follow concrete bindings from the subclass towards its generic bases."""
+    bindings: dict[TypeVar, Any] = {}
+    for parent in cls.__mro__:
+        for base in vars(parent).get("__orig_bases__", ()):
+            origin = get_origin(base)
+            if not isinstance(origin, type):
+                continue
+
+            params = vars(origin).get("__parameters__", ())
+            args = get_args(base)
+            if len(params) != len(args) or not all(
+                isinstance(p, TypeVar) for p in params
+            ):
+                continue
+
+            for param, arg in zip(params, args):
+                if isinstance(arg, TypeVar):
+                    arg = bindings.get(arg, arg)
+                if arg is param:
+                    continue
+
+                # The same TypeVar can occur on several unrelated bases.
+                if param in bindings and bindings[param] is not arg:
+                    bindings[param] = param
+                else:
+                    bindings[param] = arg
+
+    result = bindings.get(variable)
+    if isinstance(result, (TypeVar, str, ForwardRef)) or getattr(
+        result, "__parameters__", False
+    ):
+        return None
+
+    return result
+
+
 def check_typevar(
     value: Any,
     origin_type: TypeVar,
@@ -891,6 +928,14 @@ def check_typevar(
     *,
     subclass_check: bool = False,
 ) -> None:
+    if memo.config.check_generic_bases and memo.self_type is not None:
+        resolved = _generic_base_argument(memo.self_type, origin_type)
+        if resolved is not None and resolved is not Any:
+            check_type_internal(
+                value, type[resolved] if subclass_check else resolved, memo
+            )
+            return
+
     if origin_type.__bound__ is not None:
         annotation = (
             type[origin_type.__bound__] if subclass_check else origin_type.__bound__
