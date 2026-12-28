@@ -1,10 +1,14 @@
 import asyncio
+import linecache
 import subprocess
 import sys
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
 from textwrap import dedent
+from types import ModuleType
 from typing import (
+    Annotated,
     Any,
     AsyncGenerator,
     AsyncIterable,
@@ -14,17 +18,18 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    NoReturn,
 )
 from unittest.mock import Mock
 
 import pytest
 
-from typeguard import TypeCheckError, typechecked
+from typeguard import InstrumentationWarning, TypeCheckError, config, typechecked
 
 if sys.version_info >= (3, 11):
-    from typing import Self
+    from typing import Never, Self
 else:
-    from typing_extensions import Self
+    from typing_extensions import Never, Self
 
 
 class TestCoroutineFunction:
@@ -208,6 +213,42 @@ class TestGenerator:
 
         foo()
 
+    def test_generator_quoted_annotation(self):
+        @typechecked
+        def genfunc() -> "Generator[int, None, None]":
+            yield 2
+
+        @typechecked
+        def iterable_func() -> "Iterable[int]":
+            yield 3
+
+        @typechecked
+        def iterator_func() -> "Iterator[int]":
+            yield 4
+
+        assert list(genfunc()) == [2]
+        assert list(iterable_func()) == [3]
+        assert list(iterator_func()) == [4]
+
+    def test_bad_yield_quoted_annotation(self):
+        @typechecked
+        def genfunc() -> "Generator[int, str, None]":
+            yield "foo"
+
+        @typechecked
+        def iterable_func() -> "Iterable[int]":
+            yield "foo"
+
+        @typechecked
+        def iterator_func() -> "Iterator[int]":
+            yield "foo"
+
+        for func in (genfunc, iterable_func, iterator_func):
+            with pytest.raises(TypeCheckError) as exc:
+                next(func())
+
+            exc.match(r"the yielded value \(str\) is not an instance of int")
+
 
 class TestAsyncGenerator:
     def test_async_generator_bare(self):
@@ -362,6 +403,40 @@ class TestAsyncGenerator:
         aiterator = asyncgen.__aiter__()
         exc = pytest.raises(StopIteration, aiterator.__anext__().send, None)
         assert exc.value.value == 1
+
+    def test_async_bad_yield_quoted_annotation(self):
+        @typechecked
+        async def genfunc() -> "AsyncGenerator[int, None]":
+            yield "foo"
+
+        @typechecked
+        async def iterable_func() -> "AsyncIterable[int]":
+            yield "foo"
+
+        @typechecked
+        async def iterator_func() -> "AsyncIterator[int]":
+            yield "foo"
+
+        for func in (genfunc, iterable_func, iterator_func):
+            with pytest.raises(TypeCheckError) as exc:
+                next(func().__anext__().__await__())
+
+            exc.match(r"the yielded value \(str\) is not an instance of int")
+
+
+def test_unresolvable_quoted_return_annotation_location():
+    # An error evaluating a quoted return annotation of an ordinary function must
+    # point at the annotation's own line, not at line 1
+    expected_lineno = sys._getframe().f_lineno + 3
+
+    @typechecked
+    def func() -> "Undefined":  # noqa: F821
+        return 1
+
+    with pytest.raises(NameError) as exc:
+        func()
+
+    assert traceback.extract_tb(exc.value.__traceback__)[-1].lineno == expected_lineno
 
 
 class TestSelf:
@@ -785,3 +860,138 @@ class TestAssignmentExpression:
             match=r"value assigned to x \(str\) is not an instance of int",
         ):
             foo()
+
+
+def test_annotated_any():
+    @typechecked
+    def foo(x: Annotated[Any, "meta"]) -> Annotated[Any, "meta"]:
+        return x
+
+    assert foo(123) == 123
+    assert foo("abc") == "abc"
+
+
+class TestNestedNever:
+    def test_nested_never_typechecked_functions(self):
+        @typechecked
+        def take_list(x: list[Never]) -> None:
+            pass
+
+        @typechecked
+        def take_union(x: Never | int) -> int:  # noqa: RUF020
+            return x  # type: ignore[return-value]
+
+        take_list([])
+        assert take_union(5) == 5
+
+        with pytest.raises(TypeCheckError, match=r"is not compatible with"):
+            take_list([1])  # type: ignore[list-item]
+
+        with pytest.raises(
+            TypeCheckError, match=r"did not match any element in the union"
+        ):
+            take_union("bad")  # type: ignore[arg-type]
+
+    def test_bare_never_fail_callback_invoked_once(self, monkeypatch):
+        recorded: list[TypeCheckError] = []
+
+        @typechecked
+        def bad(x: NoReturn) -> Never:
+            return x
+
+        monkeypatch.setattr(
+            config, "typecheck_fail_callback", lambda exc, memo: recorded.append(exc)
+        )
+        assert bad(42) == 42  # type: ignore[arg-type]
+        assert len(recorded) == 2
+        assert "never to be called" in str(recorded[0])
+        assert "never to return" in str(recorded[1])
+
+
+def test_typechecked_linecache_without_module_file(monkeypatch):
+    # Regression test for #521 (Colab / IPython cells in __main__ without __file__)
+    source = dedent(
+        """\
+        from typeguard import typechecked
+
+        @typechecked
+        def greet(name: str) -> str:
+            return f"Hello, {name}"
+
+        @typechecked
+        class Greeter:
+            def greet(self, name: str) -> str:
+                return f"Hi, {name}"
+        """
+    )
+    filename = "<ipython-input-1-e7fbb6fa91a6>"
+    main_mod = ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main_mod)
+    monkeypatch.setitem(
+        linecache.cache,
+        filename,
+        (len(source), None, source.splitlines(keepends=True), filename),
+    )
+
+    exec(compile(source, filename, "exec"), main_mod.__dict__)  # noqa: S102
+
+    assert main_mod.greet("world") == "Hello, world"
+    with pytest.raises(
+        TypeCheckError, match=r'argument "name" \(int\) is not an instance of str'
+    ):
+        main_mod.greet(123)
+
+    greeter = main_mod.Greeter()
+    assert greeter.greet("world") == "Hi, world"
+    with pytest.raises(
+        TypeCheckError, match=r'argument "name" \(int\) is not an instance of str'
+    ):
+        greeter.greet(123)
+
+
+def test_typechecked_file_backed_without_module_file(monkeypatch, tmp_path):
+    # Modern IPython / Jupyter cells write temp files while __main__ lacks __file__
+    source = dedent(
+        """\
+        from typeguard import typechecked
+
+        @typechecked
+        def greet(name: str) -> str:
+            return f"Hello, {name}"
+        """
+    )
+    cell_file = tmp_path / "ipykernel_cell.py"
+    cell_file.write_text(source, encoding="utf-8")
+    filename = str(cell_file)
+    main_mod = ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main_mod)
+
+    try:
+        exec(compile(source, filename, "exec"), main_mod.__dict__)  # noqa: S102
+    finally:
+        linecache.cache.pop(filename, None)
+
+    assert main_mod.greet("world") == "Hello, world"
+    with pytest.raises(
+        TypeCheckError, match=r'argument "name" \(int\) is not an instance of str'
+    ):
+        main_mod.greet(123)
+
+
+def test_typechecked_missing_source_warns(monkeypatch):
+    source = dedent(
+        """\
+        from typeguard import typechecked
+
+        @typechecked
+        def greet(name: str) -> str:
+            return f"Hello, {name}"
+        """
+    )
+    main_mod = ModuleType("__main__")
+    monkeypatch.setitem(sys.modules, "__main__", main_mod)
+
+    with pytest.warns(InstrumentationWarning, match="cannot retrieve source code"):
+        exec(compile(source, "<unavailable>", "exec"), main_mod.__dict__)  # noqa: S102
+
+    assert main_mod.greet(123) == "Hello, 123"

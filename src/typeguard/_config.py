@@ -35,6 +35,7 @@ class CollectionCheckStrategy(Enum):
 
     * ``AbstractSet``
     * ``ChainMap``
+    * ``Collection``
     * ``Counter``
     * ``defaultdict``
     * ``Deque``
@@ -43,8 +44,11 @@ class CollectionCheckStrategy(Enum):
     * ``KeysView``
     * ``List``
     * ``Mapping``
+    * ``MappingProxyType``
     * ``OrderedDict``
+    * ``Reversible``
     * ``Set``
+    * ``UserDict``
     * ``ValuesView``
     * ``Tuple[<type>, ...]`` (arbitrarily sized tuples)
 
