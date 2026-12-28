@@ -3,6 +3,7 @@
 .idea
 .tox
 .coverage*
+!.coveragerc
 .cache
 .eggs/
 *.egg-info/
