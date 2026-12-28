@@ -1,0 +1,2 @@
+Sped up method instrumentation by skipping unrelated methods and nested classes
+while keeping ``try/finally`` blocks valid (PR by @aaronlippold).
