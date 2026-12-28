@@ -38,6 +38,7 @@ class CollectionCheckStrategy(Enum):
     * ``Collection``
     * ``Counter``
     * ``defaultdict``
+    * ``Deque``
     * ``Dict``
     * ``ItemsView``
     * ``KeysView``
