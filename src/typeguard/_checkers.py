@@ -341,7 +341,7 @@ def check_typed_dict(
             raise TypeCheckError(f"has unexpected extra key(s): {keys_formatted}")
 
         # Look through Annotated for ReadOnly, preserving metadata for checkers.
-        metadata: tuple[Any, ...] = ()
+        extra_metadata: tuple[Any, ...] = ()
         while True:
             if isinstance(argtype, ForwardRef):
                 try:
@@ -353,19 +353,19 @@ def check_typed_dict(
             origin = get_origin(argtype)
             if origin is Annotated:
                 argtype, *extras = get_args(argtype)
-                metadata = (*extras, *metadata)
+                extra_metadata = (*extras, *extra_metadata)
             elif origin is ReadOnly:
                 argtype = get_args(argtype)[0]
             else:
                 break
 
         if (
-            metadata
+            extra_metadata
             and argtype is not Any
             and argtype is not SubclassableAny
             and not isinstance(argtype, ForwardRef)
         ):
-            argtype = Annotated[(argtype, *metadata)]
+            argtype = Annotated[(argtype, *extra_metadata)]
 
         for key in extra_keys:
             argvalue = value[key]
