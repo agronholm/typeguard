@@ -1,0 +1,2 @@
+Fixed coverage drop due to instrumented modules producing wrong line and branch coverage
+(PR by @Kakadus)
