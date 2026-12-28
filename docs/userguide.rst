@@ -183,6 +183,9 @@ annotations, undoing any quotations in them (and the effects of
 variables containing forward references, or type aliases likewise containing forward
 references.
 
+Quoted references inside ``Callable`` annotations stay quoted during instrumentation.
+Callable checks inspect the signature's shape, so the referenced types can be defined later.
+
 To facilitate the use of types only available to static type checkers, Typeguard
 recognizes module-level ``if typing.TYPE_CHECKING:`` or ``if TYPE_CHECKING:`` blocks
 (with :data:`~typing.TYPE_CHECKING` imported from :mod:`typing` or
