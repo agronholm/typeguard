@@ -104,7 +104,7 @@ def instrument(f: T_CallableOrType) -> FunctionType | str:
         for key in new_code.co_freevars:
             if key in instrumentor.names_used_in_annotations:
                 # Find the value and make a new cell from it
-                value = frame_locals.get(key) or ForwardRef(key)
+                value = frame_locals[key] if key in frame_locals else ForwardRef(key)
                 cells.append(make_cell(value))
             else:
                 # Reuse the cell from the existing closure
@@ -132,6 +132,13 @@ def instrument(f: T_CallableOrType) -> FunctionType | str:
     return new_function
 
 
+# Keep the target-taking overload first: some static analyzers (e.g. PyCharm 2026.1)
+# resolve a bare @typechecked against the first overload, and would otherwise report
+# every argument of the decorated function as unexpected (#553)
+@overload
+def typechecked(target: T_CallableOrType) -> T_CallableOrType: ...
+
+
 @overload
 def typechecked(
     *,
@@ -140,10 +147,6 @@ def typechecked(
     collection_check_strategy: CollectionCheckStrategy | Unset = unset,
     debug_instrumentation: bool | Unset = unset,
 ) -> Callable[[T_CallableOrType], T_CallableOrType]: ...
-
-
-@overload
-def typechecked(target: T_CallableOrType) -> T_CallableOrType: ...
 
 
 def typechecked(
