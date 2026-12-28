@@ -361,6 +361,11 @@ def check_typed_dict(
             )
             raise TypeCheckError(f"has unexpected extra key(s): {keys_formatted}")
 
+        # TypedDict does not wrap string annotations on extra_items in a
+        # ForwardRef. Resolve them using the same policy as ordinary references.
+        if isinstance(argtype, str):
+            argtype = ForwardRef(argtype, module=origin_type.__module__)
+
         # Look through Annotated for ReadOnly, preserving metadata for checkers.
         extra_metadata: tuple[Any, ...] = ()
         while True:
