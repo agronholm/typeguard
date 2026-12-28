@@ -1,0 +1,3 @@
+Fixed ``SyntaxError`` during instrumentation of annotations containing string
+subscript values that are not valid Python expressions
+(PR by @deepakganesh78)
