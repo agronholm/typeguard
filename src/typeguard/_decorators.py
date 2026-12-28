@@ -6,7 +6,7 @@ import sys
 from collections.abc import Sequence
 from functools import partial
 from inspect import isclass, isfunction
-from types import CodeType, FrameType, FunctionType
+from types import CellType, CodeType, FrameType, FunctionType
 from typing import TYPE_CHECKING, Any, Callable, ForwardRef, TypeVar, cast, overload
 from warnings import warn
 
@@ -19,7 +19,6 @@ from ._utils import Unset, function_name, get_stacklevel, is_method_of, unset
 T_CallableOrType = TypeVar("T_CallableOrType", bound=Callable[..., Any])
 
 if TYPE_CHECKING:
-    from typeshed.stdlib.types import _Cell
 
     def typeguard_ignore(arg: T_CallableOrType) -> T_CallableOrType:
         """This decorator is a noop during static type-checking."""
@@ -29,25 +28,26 @@ else:
     from typing import no_type_check as typeguard_ignore  # noqa: F401
 
 
-def make_cell(value: object) -> _Cell:
+def make_cell(value: object) -> CellType:
     return (lambda: value).__closure__[0]  # type: ignore[index]
 
 
 def find_target_function(
     new_code: CodeType, target_path: Sequence[str], firstlineno: int
 ) -> CodeType | None:
-    target_name = target_path[0]
     for const in new_code.co_consts:
         if isinstance(const, CodeType):
-            if const.co_name == target_name:
+            new_path = (
+                target_path[1:] if const.co_name == target_path[0] else target_path
+            )
+            if not new_path:
                 if const.co_firstlineno == firstlineno:
                     return const
-                elif len(target_path) > 1:
-                    target_code = find_target_function(
-                        const, target_path[1:], firstlineno
-                    )
-                    if target_code:
-                        return target_code
+
+                continue
+
+            if target_code := find_target_function(const, new_path, firstlineno):
+                return target_code
 
     return None
 
@@ -81,7 +81,7 @@ def instrument(f: T_CallableOrType) -> FunctionType | str:
     if not new_code:
         return "cannot find the target function in the AST"
 
-    if global_config.debug_instrumentation and sys.version_info >= (3, 9):
+    if global_config.debug_instrumentation:
         # Find the matching AST node, then unparse it to source and print to stdout
         print(
             f"Source code of {f.__qualname__}() after instrumentation:"
@@ -100,11 +100,11 @@ def instrument(f: T_CallableOrType) -> FunctionType | str:
         frame = cast(FrameType, inspect.currentframe())
         frame = cast(FrameType, frame.f_back)
         frame_locals = cast(FrameType, frame.f_back).f_locals
-        cells: list[_Cell] = []
+        cells: list[CellType] = []
         for key in new_code.co_freevars:
             if key in instrumentor.names_used_in_annotations:
                 # Find the value and make a new cell from it
-                value = frame_locals.get(key) or ForwardRef(key)
+                value = frame_locals[key] if key in frame_locals else ForwardRef(key)
                 cells.append(make_cell(value))
             else:
                 # Reuse the cell from the existing closure
@@ -117,14 +117,26 @@ def instrument(f: T_CallableOrType) -> FunctionType | str:
     new_function.__module__ = f.__module__
     new_function.__name__ = f.__name__
     new_function.__qualname__ = f.__qualname__
+    new_function.__doc__ = f.__doc__
+    new_function.__defaults__ = f.__defaults__
+    new_function.__kwdefaults__ = f.__kwdefaults__
+
+    if sys.version_info >= (3, 12):
+        new_function.__type_params__ = f.__type_params__
+
     if sys.version_info >= (3, 14):
         new_function.__annotate__ = f.__annotate__
     else:
         new_function.__annotations__ = f.__annotations__
-    new_function.__doc__ = f.__doc__
-    new_function.__defaults__ = f.__defaults__
-    new_function.__kwdefaults__ = f.__kwdefaults__
+
     return new_function
+
+
+# Keep the target-taking overload first: some static analyzers (e.g. PyCharm 2026.1)
+# resolve a bare @typechecked against the first overload, and would otherwise report
+# every argument of the decorated function as unexpected (#553)
+@overload
+def typechecked(target: T_CallableOrType) -> T_CallableOrType: ...
 
 
 @overload
@@ -135,10 +147,6 @@ def typechecked(
     collection_check_strategy: CollectionCheckStrategy | Unset = unset,
     debug_instrumentation: bool | Unset = unset,
 ) -> Callable[[T_CallableOrType], T_CallableOrType]: ...
-
-
-@overload
-def typechecked(target: T_CallableOrType) -> T_CallableOrType: ...
 
 
 def typechecked(
@@ -201,7 +209,7 @@ def typechecked(
                         wrapper = attr.__class__(retval)
                         setattr(target, key, wrapper)
             elif isinstance(attr, property):
-                kwargs: dict[str, Any] = dict(doc=attr.__doc__)
+                kwargs: dict[str, Any] = {"doc": attr.__doc__}
                 for name in ("fset", "fget", "fdel"):
                     property_func = kwargs[name] = getattr(attr, name)
                     if is_method_of(property_func, target):
@@ -214,9 +222,8 @@ def typechecked(
         return target
 
     # Find either the first Python wrapper or the actual function
-    wrapper_class: (
-        type[classmethod[Any, Any, Any]] | type[staticmethod[Any, Any]] | None
-    ) = None
+    wrapper_class: type[classmethod[Any, Any, Any] | staticmethod[Any, Any]] | None
+    wrapper_class = None
     if isinstance(target, (classmethod, staticmethod)):
         wrapper_class = target.__class__
         target = target.__func__  # type: ignore[assignment]

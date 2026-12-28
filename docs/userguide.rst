@@ -6,8 +6,8 @@ User guide
 Checking types directly
 -----------------------
 
-The most straightfoward way to do type checking with Typeguard is with
-:func:`.check_type`. It can be used as as a beefed-up version of :func:`isinstance` that
+The most straightforward way to do type checking with Typeguard is with
+:func:`.check_type`. It can be used as a beefed-up version of :func:`isinstance` that
 also supports checking against annotations in the :mod:`typing` module::
 
     from typeguard import check_type
@@ -86,6 +86,33 @@ the import hook.
     its methods, such methods will not be instrumented. In contrast, the import hook
     has no such restrictions.
 
+Explicitly checking arguments and return types
+----------------------------------------------
+
+Two functions are provided for fine-grained checking of argument and return types:
+
+* :func:`~typeguard.check_argument_types`
+* :func:`~typeguard.check_return_type`
+
+These functions use the previous stack frame and the garbage collector to find a reference
+to the function to obtain the type annotations to check against.
+
+Here's how to use them::
+
+    from typeguard import check_argument_types, check_return_type
+
+    def some_function(a: int, b: float, c: str, *args: str) -> bool:
+        # Must be called before anything else, or the results may not be valid
+        check_argument_types()
+        ...
+        return check_return_type(retval)
+
+.. note:: This method is not reliable when used in nested functions (i.e. functions defined inside
+   other functions). This is because these functions rely on finding the correct function
+   object using the garbage collector, and when a nested function is running, its function object
+   may no longer be around anymore, as it is only bound to the closure of the enclosing function.
+   For this reason, it is recommended to use ``@typechecked`` instead for nested functions.
+
 Using the import hook
 ---------------------
 
@@ -103,6 +130,13 @@ list of package names)::
 
     install_import_hook('myapp')
     from myapp import some_module  # import only AFTER installing the hook, or it won't take effect
+
+You can also exclude specific packages or modules from instrumentation using the
+``ignore_packages`` parameter::
+
+    from typeguard import install_import_hook
+
+    install_import_hook('myapp', ignore_packages=['myapp.tests'])
 
 If you wish, you can uninstall the import hook::
 
@@ -157,7 +191,12 @@ Typeguard comes with a plugin for pytest (v7.0 or newer) that installs the impor
 
     pytest --typeguard-packages=foo.bar,xyz
 
-It is also possible to set option for the pytest plugin using pytest's own
+You can also exclude specific packages or modules from type checking using the
+``--typeguard-packages-ignore`` option::
+
+    pytest --typeguard-packages=foo.bar,xyz --typeguard-packages-ignore=foo.bar.tests
+
+It is also possible to set options for the pytest plugin using pytest's own
 configuration. For example, here's how you might specify several options in
 ``pyproject.toml``:
 
@@ -167,6 +206,8 @@ configuration. For example, here's how you might specify several options in
     typeguard-packages = """
     foo.bar
     xyz"""
+    typeguard-packages-ignore = """
+    foo.bar.tests"""
     typeguard-debug-instrumentation = true
     typeguard-typecheck-fail-callback = "mypackage:failcallback"
     typeguard-forward-ref-policy = "ERROR"

@@ -1,8 +1,8 @@
 .. image:: https://github.com/agronholm/typeguard/actions/workflows/test.yml/badge.svg
   :target: https://github.com/agronholm/typeguard/actions/workflows/test.yml
   :alt: Build Status
-.. image:: https://coveralls.io/repos/agronholm/typeguard/badge.svg?branch=master&service=github
-  :target: https://coveralls.io/github/agronholm/typeguard?branch=master
+.. image:: https://coveralls.io/repos/agronholm/typeguard/badge.svg?branch=main&service=github
+  :target: https://coveralls.io/github/agronholm/typeguard?branch=main
   :alt: Code Coverage
 .. image:: https://readthedocs.org/projects/typeguard/badge/?version=latest
   :target: https://typeguard.readthedocs.io/en/latest/?badge=latest
@@ -14,12 +14,16 @@ annotations, and any arbitrary objects. It can be used together with static type
 checkers as an additional layer of type safety, to catch type violations that could only
 be detected at run time.
 
-Two principal ways to do type checking are provided:
+Three principal ways to do type checking are provided, each with its pros and cons:
 
 #. The ``check_type`` function:
 
    * like ``isinstance()``, but supports arbitrary type annotations (within limits)
    * can be used as a ``cast()`` replacement, but with actual checking of the value
+#. The ``check_argument_types()`` and ``check_return_type()`` functions:
+
+   * debugger friendly (except when running with the pydev debugger with the C extension installed)
+   * does not work reliably with dynamically defined type hints (e.g. in nested functions)
 #. Code instrumentation:
 
    * entire modules, or individual functions (via ``@typechecked``) are recompiled, with

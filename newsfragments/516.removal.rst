@@ -1,0 +1,4 @@
+**BACKWARD INCOMPATIBLE** Due to numerous bug reports, collection checks once again
+default to checking all elements rather than just the first one. Set
+``typeguard.config.collection_check_strategy`` to
+``typeguard.CollectionCheckStrategy.FIRST_ITEM`` to restore the previous behavior.
