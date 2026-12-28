@@ -1,0 +1,3 @@
+Fixed parameterized ``Counter`` annotations accepting non-integer count values,
+including when the key type is ``Any``
+(PR by @Gambit-Checkmate)
