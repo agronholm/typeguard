@@ -15,4 +15,4 @@ Quick links
    extending
    contributing
    api
-   versionhistory
+   history
