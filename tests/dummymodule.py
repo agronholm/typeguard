@@ -558,3 +558,19 @@ def for_loop_attribute_target_binding(obj: DummyClass, values: list) -> None:
 value: int
 for value in ["not an int, but this is module scope"]:  # noqa: B007
     pass
+
+
+class ClassWithNestedEnum:
+    class NestedEnum(Enum):
+        value = 1
+
+    def __init__(self, value: NestedEnum = NestedEnum.value) -> None:
+        self.value = value
+
+
+class ClassWithLateNestedEnum:
+    def __init__(self, value: "NestedEnum") -> None:
+        self.value = value
+
+    class NestedEnum(Enum):
+        value = 1

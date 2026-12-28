@@ -168,20 +168,26 @@ def test_new_explicit_class_name_during_enum_construction(dummymodule):
     assert dummymodule.EnumWithAnnotatedNew.member.value == 1
 
 
-@pytest.mark.xfail(reason="No workaround for this has been implemented yet")
-def test_inner_class_method(dummymodule):
+def test_inner_class_method(dummymodule, method):
+    if method == "typechecked":
+        pytest.xfail("No workaround for @typechecked has been implemented yet")
+
     retval = dummymodule.Outer().create_inner()
     assert retval.__class__.__qualname__ == "Outer.Inner"
 
 
-@pytest.mark.xfail(reason="No workaround for this has been implemented yet")
-def test_inner_class_classmethod(dummymodule):
+def test_inner_class_classmethod(dummymodule, method):
+    if method == "typechecked":
+        pytest.xfail("No workaround for @typechecked has been implemented yet")
+
     retval = dummymodule.Outer.create_inner_classmethod()
     assert retval.__class__.__qualname__ == "Outer.Inner"
 
 
-@pytest.mark.xfail(reason="No workaround for this has been implemented yet")
-def test_inner_class_staticmethod(dummymodule):
+def test_inner_class_staticmethod(dummymodule, method):
+    if method == "typechecked":
+        pytest.xfail("No workaround for @typechecked has been implemented yet")
+
     retval = dummymodule.Outer.create_inner_staticmethod()
     assert retval.__class__.__qualname__ == "Outer.Inner"
 
