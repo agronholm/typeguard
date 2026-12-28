@@ -1,0 +1,2 @@
+Fixed ``type[Annotated[...]]`` crashing with ``TypeError``; the annotated type is now
+unwrapped and the value checked against it
