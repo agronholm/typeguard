@@ -1287,10 +1287,38 @@ def check_paramspec(
     pass  # No-op for now
 
 
+UNRESOLVED_FORWARDREF = object()
+
+
+def resolve_forwardref(
+    annotation: ForwardRef,
+    memo: TypeCheckMemo,
+    *,
+    unresolved_fallback: Any = UNRESOLVED_FORWARDREF,
+) -> Any:
+    try:
+        return evaluate_forwardref(annotation, memo)
+    except NameError:
+        if unresolved_fallback is not UNRESOLVED_FORWARDREF:
+            return unresolved_fallback
+        if memo.config.forward_ref_policy is ForwardRefPolicy.ERROR:
+            raise
+        elif memo.config.forward_ref_policy is ForwardRefPolicy.WARN:
+            warnings.warn(
+                f"Cannot resolve forward reference {annotation.__forward_arg__!r}",
+                TypeHintWarning,
+                stacklevel=get_stacklevel(),
+            )
+
+        return UNRESOLVED_FORWARDREF
+
+
 def check_type_internal(
     value: Any,
     annotation: Any,
     memo: TypeCheckMemo,
+    *,
+    seen: set[Any] | None = None,
 ) -> None:
     """
     Check that the given object is compatible with the given type annotation.
@@ -1302,10 +1330,10 @@ def check_type_internal(
     :param annotation: the type annotation to check against
     :param memo: a memo object containing configuration and information necessary for
         looking up forward references
+    :param seen: forward references already resolved by the caller, if any
     """
 
     extras: tuple[Any, ...] = ()
-    seen: set[Any] | None = None
     while True:
         while True:
             if isinstance(annotation, ForwardRef):
@@ -1315,19 +1343,8 @@ def check_type_internal(
                     return
 
                 seen.add(annotation)
-                try:
-                    annotation = evaluate_forwardref(annotation, memo)
-                except NameError:
-                    if memo.config.forward_ref_policy is ForwardRefPolicy.ERROR:
-                        raise
-                    elif memo.config.forward_ref_policy is ForwardRefPolicy.WARN:
-                        warnings.warn(
-                            f"Cannot resolve forward reference "
-                            f"{annotation.__forward_arg__!r}",
-                            TypeHintWarning,
-                            stacklevel=get_stacklevel(),
-                        )
-
+                annotation = resolve_forwardref(annotation, memo)
+                if annotation is UNRESOLVED_FORWARDREF:
                     return
             elif (origin_type := get_origin(annotation)) is Annotated:
                 annotation, *extras_ = get_args(annotation)
