@@ -43,9 +43,16 @@ jobs:
           TOX_ENVIRONMENT: ${{ inputs.tox-env }}
         shell: bash
         run: python -m tox -e "$TOX_ENVIRONMENT"
+      - name: Export coverage
+        if: inputs.upload-coverage
+        env:
+          TOX_ENVIRONMENT: ${{ inputs.tox-env }}
+        run: python -m tox exec -e "$TOX_ENVIRONMENT" -- python -m coverage xml
       - name: Upload coverage
         if: inputs.upload-coverage
         uses: coverallsapp/github-action@v2
         with:
+          file: coverage.xml
+          format: cobertura
           parallel: true
           flag-name: ${{ inputs.python }}
