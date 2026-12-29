@@ -895,7 +895,7 @@ class AnnotationTransformer(NodeTransformer):
                 and isinstance(node.slice.value, str)
                 and not self._memo.name_matches(node.value, *literal_names)
             ):
-                node.value = self.visit(node.value)
+                node.value = cast(expr, self.visit(node.value))
                 new_slice = self._visit_subscript_item(node.value, node.slice)
                 if new_slice is None:
                     if self._memo.name_matches(node.value, "typing.Optional"):
