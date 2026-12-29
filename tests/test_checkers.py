@@ -218,6 +218,50 @@ class TestCallable:
             r"2 but 3 mandatory positional argument\(s\) declared"
         )
 
+    @pytest.mark.parametrize(
+        "func",
+        [
+            pytest.param(lambda: None, id="no_args"),
+            pytest.param(lambda x: None, id="one_arg"),
+            pytest.param(lambda x, y: None, id="two_args"),
+            pytest.param(lambda *args: None, id="varargs"),
+        ],
+    )
+    def test_typevartuple(self, func):
+        check_type(func, Callable[[Unpack[Ts]], None])
+
+    def test_typevartuple_after_argument(self):
+        annotation = Callable[[int, Unpack[Ts]], None]
+        check_type(lambda x: None, annotation)
+        check_type(lambda x, y, z: None, annotation)
+        pytest.raises(TypeCheckError, check_type, lambda: None, annotation).match(
+            r"has too few arguments in its declaration; expected at least 1 but 0 "
+            r"argument\(s\) declared"
+        )
+
+    def test_typevartuple_in_unpacked_tuple(self):
+        annotation = Callable[[Unpack[Tuple[int, Unpack[Ts]]]], None]
+        check_type(lambda x, y: None, annotation)
+        pytest.raises(TypeCheckError, check_type, lambda: None, annotation)
+
+    def test_unpacked_fixed_tuple(self):
+        annotation = Callable[[Unpack[Tuple[int, str]]], None]
+        check_type(lambda x, y: None, annotation)
+        pytest.raises(TypeCheckError, check_type, lambda x: None, annotation)
+        pytest.raises(TypeCheckError, check_type, lambda x, y, z: None, annotation)
+
+    def test_unpacked_variadic_tuple(self):
+        annotation = Callable[[int, Unpack[Tuple[str, ...]]], None]
+        check_type(lambda x, *args: None, annotation)
+        check_type(lambda *args: None, annotation)
+        pytest.raises(TypeCheckError, check_type, lambda x, y: None, annotation).match(
+            r"has too many mandatory positional arguments in its declaration; expected "
+            r"at least 1 but 2 mandatory positional argument\(s\) declared"
+        )
+        pytest.raises(TypeCheckError, check_type, lambda x: None, annotation).match(
+            "should accept variable positional arguments but doesn't"
+        )
+
     def test_mandatory_kwonlyargs(self):
         def some_callable(x: int, y: str, *, z: float, bar: str) -> int:
             pass

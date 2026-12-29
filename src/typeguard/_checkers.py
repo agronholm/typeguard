@@ -226,18 +226,44 @@ def check_callable(
                 elif param.kind == Parameter.VAR_POSITIONAL:
                     has_varargs = True
 
-            if num_mandatory_pos_args > len(argument_types):
+            # Expand any unpacked tuple or TypeVarTuple (PEP 646) into the number of
+            # arguments that are always passed and the variadic part, if there is one
+            num_expected_args = 0
+            variadic_type: Any = _missing
+            pending = list(argument_types)
+            while pending:
+                unpacked_args = _get_unpacked_tuple_args(pending.pop())
+                if unpacked_args is None:
+                    num_expected_args += 1
+                elif unpacked_args and unpacked_args[-1] is Ellipsis:
+                    variadic_type = unpacked_args[0]
+                else:
+                    pending.extend(unpacked_args)
+
+            # A TypeVarTuple or *tuple[Any, ...] stands for any number of arguments that
+            # suits the callable, while *tuple[X, ...] requires it to accept them all
+            is_flexible = variadic_type is Any
+            expected = str(num_expected_args)
+            if variadic_type is not _missing:
+                expected = f"at least {expected}"
+
+            if num_mandatory_pos_args > num_expected_args and not is_flexible:
                 raise TypeCheckError(
                     f"has too many mandatory positional arguments in its declaration; "
-                    f"expected {len(argument_types)} but {num_mandatory_pos_args} "
+                    f"expected {expected} but {num_mandatory_pos_args} "
                     f"mandatory positional argument(s) declared"
                 )
-            elif not has_varargs and num_positional_args < len(argument_types):
-                raise TypeCheckError(
-                    f"has too few arguments in its declaration; expected "
-                    f"{len(argument_types)} but {num_positional_args} argument(s) "
-                    f"declared"
-                )
+            elif not has_varargs:
+                if num_positional_args < num_expected_args:
+                    raise TypeCheckError(
+                        f"has too few arguments in its declaration; expected "
+                        f"{expected} but {num_positional_args} argument(s) "
+                        f"declared"
+                    )
+                elif variadic_type is not _missing and not is_flexible:
+                    raise TypeCheckError(
+                        "should accept variable positional arguments but doesn't"
+                    )
 
 
 def check_counter(
