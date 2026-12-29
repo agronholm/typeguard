@@ -1,0 +1,51 @@
+name: Run tox
+
+on:
+  workflow_call:
+    inputs:
+      python:
+        type: string
+        default: "3.12"
+      platform:
+        type: string
+        default: ubuntu-latest
+      tox-env:
+        type: string
+        default: py
+      upload-coverage:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ${{ inputs.platform }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python }}
+          allow-prereleases: true
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            tox.ini
+      - name: Install tox
+        run: python -m pip install "tox>=4.22"
+      - name: Run tox
+        env:
+          TOX_ENVIRONMENT: ${{ inputs.tox-env }}
+        shell: bash
+        run: python -m tox -e "$TOX_ENVIRONMENT"
+      - name: Upload coverage
+        if: inputs.upload-coverage
+        uses: coverallsapp/github-action@v2
+        with:
+          parallel: true
+          flag-name: ${{ inputs.python }}
