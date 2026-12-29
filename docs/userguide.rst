@@ -166,6 +166,37 @@ deeper than 64 levels raise :exc:`TypeError`. Unresolved annotations may raise
 actual values.
 
 
+Checking callable annotations
+-----------------------------
+
+A normal ``Callable`` check verifies the call shape. To check the annotations
+as well, add :class:`CheckSignature` to an :class:`~typing.Annotated` type::
+
+    from collections.abc import Callable
+    from typing import Annotated
+
+    from typeguard import CheckSignature, check_type
+
+    def render(number: float) -> str:
+        return str(number)
+
+    Formatter = Annotated[Callable[[int], str], CheckSignature]
+    check_type(render, Formatter)
+
+Here the callable must accept every allowed input and its result must fit the
+requested return type. Optional extra arguments may be omitted. An ellipsis
+in the callable type leaves the arguments unchecked, and an ``Any`` result
+leaves the return annotation unchecked.
+
+The marker requires an inspectable signature with annotations for the checked
+positions. It accepts resolved annotations and simple names in strings.
+Compound strings such as ``"list[int]"`` are left unevaluated and cause
+:exc:`TypeCheckError` when required. For an async callable, describe its
+coroutine result including the value produced by awaiting it. Inspect
+only trusted callables, as reading a signature can evaluate deferred
+Python annotations.
+
+
 Using the decorator
 -------------------
 

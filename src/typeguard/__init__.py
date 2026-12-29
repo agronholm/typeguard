@@ -1,6 +1,7 @@
 import os
 from typing import Any
 
+from ._checkers import CheckSignature as CheckSignature
 from ._checkers import NoBool as NoBool
 from ._checkers import TypeCheckerCallable as TypeCheckerCallable
 from ._checkers import TypeCheckLookupCallback as TypeCheckLookupCallback

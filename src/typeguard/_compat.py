@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import functools
 import inspect
 import typing
@@ -24,6 +25,7 @@ from ._checkers import (
     substitute_type_alias_args,
     type_alias_types,
 )
+from ._exceptions import TypeCheckError
 
 _Key = tuple[int, tuple[Any, ...]]
 
@@ -342,3 +344,70 @@ def functions_compatible(
 
     expected = get_type_hints(sink).get(param, Any)
     return is_type_compatible(result, expected, strict=strict)
+
+
+def _annotation(value: Any, annotation: Any, where: str) -> Any:
+    if isinstance(annotation, str):
+        # Resolve simple names without evaluating arbitrary string expressions
+        # on a callable received as an argument.
+        namespace = getattr(value, "__globals__", {})
+        if annotation == "None":
+            return type(None)
+
+        annotation = namespace.get(
+            annotation, vars(builtins).get(annotation, inspect.Parameter.empty)
+        )
+
+    if annotation is inspect.Parameter.empty:
+        raise TypeCheckError(f"has a missing or unresolved {where} annotation")
+
+    return annotation
+
+
+def _require_compatible(source: Any, target: Any, where: str) -> None:
+    try:
+        if is_type_compatible(source, target, strict=True):
+            return
+    except TypeError as exc:
+        raise TypeCheckError(f"has an unresolved {where} annotation") from exc
+
+    raise TypeCheckError(f"has an incompatible {where} annotation")
+
+
+def check_callable_annotations(
+    value: Any, signature: inspect.Signature, arguments: Any, result: Any
+) -> None:
+    value = _unwrap_partial(value)
+    function = value.__init__ if inspect.isclass(value) else _implementation(value)
+    if isinstance(arguments, list):
+        expected = iter(arguments)
+        for param in signature.parameters.values():
+            if param.kind is inspect.Parameter.VAR_POSITIONAL:
+                types = list(expected)
+            elif param.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                try:
+                    types = [next(expected)]
+                except StopIteration:
+                    break
+            else:
+                continue
+
+            for argument in types:
+                where = f"argument {param.name!r}"
+                actual = _annotation(function, param.annotation, where)
+                _require_compatible(argument, actual, where)
+
+    if result is Any:
+        return
+
+    if inspect.isclass(value):
+        actual_result: Any = value
+    else:
+        actual_result = _annotation(function, signature.return_annotation, "return")
+        if inspect.iscoroutinefunction(function):
+            actual_result = abc.Coroutine[Any, Any, actual_result]
+
+    _require_compatible(actual_result, result, "return")
