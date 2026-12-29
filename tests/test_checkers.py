@@ -2544,6 +2544,30 @@ class TestType:
     def test_annotated_union(self):
         check_type(int, type[Annotated[Union[int, str], "meta"]])
 
+    def test_annotated_forward_ref(self):
+        annotation = type[Annotated["Parent", "meta"]]
+        check_type(Child, annotation)
+        with pytest.raises(TypeCheckError, match="is not a subclass of"):
+            check_type(int, annotation)
+
+    @pytest.mark.parametrize(
+        "policy, contextmanager",
+        [
+            pytest.param(ForwardRefPolicy.ERROR, pytest.raises(NameError), id="error"),
+            pytest.param(
+                ForwardRefPolicy.WARN, pytest.warns(TypeHintWarning), id="warn"
+            ),
+            pytest.param(ForwardRefPolicy.IGNORE, nullcontext(), id="ignore"),
+        ],
+    )
+    def test_forward_ref_policy(self, policy, contextmanager):
+        with contextmanager:
+            check_type(int, Type[ForwardRef("MissingClass")], forward_ref_policy=policy)
+
+    def test_cyclic_forward_ref(self):
+        Cyclic = Annotated["Cyclic", "meta"]
+        check_type(int, type[Cyclic])
+
     @pytest.mark.parametrize(
         "annotation",
         [

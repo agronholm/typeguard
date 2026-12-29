@@ -793,24 +793,26 @@ def check_class(
     if not args:
         return
 
-    if isinstance(args[0], ForwardRef):
-        expected_class = evaluate_forwardref(args[0], memo)
-    else:
-        expected_class = args[0]
-
-    # Aliases, Annotated and NewType can wrap each other. None of them is a class
-    # at run time. As in check_type_internal, an alias cycle has no concrete type to
-    # check against.
-    seen_aliases: set[Any] | None = None
+    # Forward references, aliases, Annotated and NewType can wrap each other.
+    # As in check_type_internal, a cycle has no concrete type to check against.
+    expected_class = args[0]
+    seen: set[Any] | None = None
     while True:
-        if type(expected_class) in type_alias_types:
-            if seen_aliases is None:
-                seen_aliases = set()
-            elif expected_class in seen_aliases:
+        if type(expected_class) in type_alias_types or isinstance(
+            expected_class, ForwardRef
+        ):
+            if seen is None:
+                seen = set()
+            elif expected_class in seen:
                 return
 
-            seen_aliases.add(expected_class)
-            expected_class = expected_class.__value__
+            seen.add(expected_class)
+            if isinstance(expected_class, ForwardRef):
+                expected_class = resolve_forwardref(expected_class, memo)
+                if expected_class is UNRESOLVED_FORWARDREF:
+                    return
+            else:
+                expected_class = expected_class.__value__
         elif get_origin(expected_class) is Annotated:
             expected_class = get_args(expected_class)[0]
         elif expected_class.__class__ is NewType:
