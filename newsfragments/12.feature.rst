@@ -1,0 +1,1 @@
+Added a helper for checking the output of one function against the input of another.
