@@ -19,7 +19,7 @@ from enum import Enum
 from inspect import Parameter, isclass
 from io import BufferedIOBase, IOBase, RawIOBase, TextIOBase
 from itertools import zip_longest
-from tempfile import SpooledTemporaryFile, _TemporaryFileWrapper
+from tempfile import SpooledTemporaryFile
 from textwrap import indent
 from types import UnionType
 from typing import (
@@ -67,6 +67,11 @@ from ._exceptions import TypeCheckError, TypeHintWarning
 from ._memo import TypeCheckMemo
 from ._mock import _check_mock, _mock_extractors
 from ._utils import evaluate_forwardref, get_stacklevel, get_type_name, qualified_name
+
+if sys.version_info >= (3, 16):
+    from tempfile import TemporaryFileWrapper
+else:
+    from tempfile import _TemporaryFileWrapper as TemporaryFileWrapper
 
 if sys.version_info >= (3, 15):
     from typing import NoExtraItems
@@ -1114,7 +1119,7 @@ def check_io(
     if isinstance(value, SpooledTemporaryFile):
         value = getattr(value, "_file", value)
 
-    if isinstance(value, _TemporaryFileWrapper):
+    if isinstance(value, TemporaryFileWrapper):
         value = getattr(value, "file", value)
 
     if origin_type is TextIO or (origin_type is IO and args == (str,)):
