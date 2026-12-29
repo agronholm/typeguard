@@ -7,6 +7,8 @@ from ._checkers import TypeCheckLookupCallback as TypeCheckLookupCallback
 from ._checkers import check_type_internal as check_type_internal
 from ._checkers import checker_lookup_functions as checker_lookup_functions
 from ._checkers import load_plugins as load_plugins
+from ._compat import functions_compatible as functions_compatible
+from ._compat import is_type_compatible as is_type_compatible
 from ._config import CollectionCheckStrategy as CollectionCheckStrategy
 from ._config import ForwardRefPolicy as ForwardRefPolicy
 from ._config import TypeCheckConfiguration as TypeCheckConfiguration

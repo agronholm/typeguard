@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import sys
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from functools import partial
+from typing import Annotated, Any, Generic, Literal, NewType, TypeVar, Union
+
+import pytest
+from typing_extensions import Never, TypeAliasType
+
+from typeguard import functions_compatible, is_type_compatible
+
+T = TypeVar("T")
+T_co = TypeVar("T_co", covariant=True)
+T_contra = TypeVar("T_contra", contravariant=True)
+UserId = NewType("UserId", int)
+Bools = TypeAliasType("Bools", list[bool])
+
+
+class Target:
+    pass
+
+
+class Sub(Target):
+    pass
+
+
+class Producer(Generic[T_co]):
+    pass
+
+
+class Consumer(Generic[T_contra]):
+    pass
+
+
+@pytest.mark.parametrize(
+    "source,target,expected",
+    [
+        (str, Sequence[int], False),
+        (bytes, Sequence[str], False),
+        (bytearray, Iterable[str], False),
+        (range, Sequence[str], False),
+        (Sub, Target, True),
+        (Target, Sub, False),
+        (int, float, True),
+        (float, int, False),
+        (None, type(None), True),
+        (None, int, False),
+        (int, int | str, True),
+        (int | str, int, False),
+        (Union[int, str], str | float | None, True),
+        (Never, int, True),
+        (int, Never, False),
+        (Any, int, True),
+        (Annotated[list[int], "metadata"], list[int], True),
+        (UserId, int, True),
+        (int, UserId, False),
+        (Literal[0, 3], int, True),
+        (Literal[1, "x"], int | str, True),
+        (Literal[1, "x"], Literal[1] | str, True),
+        (Literal[1, "x"], Literal[2] | str, False),
+        (Literal[1], Literal[True], False),
+        (Literal["a"], Literal["a", "b"], True),
+        (str, Literal["a"], False),
+        (list[Sub], list[Target], False),
+        (list[Sub], Sequence[Target], True),
+        (list[Target], Iterable[Sub], False),
+        (set[bool], set[int], False),
+        (tuple[int, str], tuple[object, ...], True),
+        (tuple[int, ...], tuple[int, int], False),
+        (tuple[int], tuple[int, str], False),
+        (tuple[()], tuple[int, ...], True),
+        (tuple[()], tuple[str], False),
+        (tuple[int], tuple[()], False),
+        (tuple[str, int], Iterable[str], False),
+        (dict[str, Sub], Mapping[str, Target], True),
+        (dict[str, Sub], Mapping[object, Target], False),
+        (dict[str, int], Iterable[str], True),
+        (dict[str, int], Iterable[int], False),
+        (Producer[Sub], Producer[Target], True),
+        (Consumer[Target], Consumer[Sub], True),
+        (Consumer[Sub], Consumer[Target], False),
+        (type[Sub], type[Target], True),
+        (type[Target], type[Sub], False),
+        (Callable[[Target], Sub], Callable[[Sub], Target], True),
+        (Callable[[Sub], Target], Callable[[Target], Sub], False),
+        (Callable[[], str], Callable[..., int], False),
+        (Callable[[str], int], Callable[[], int], False),
+        (Bools, Sequence[int], True),
+        (Bools, list[int], False),
+    ],
+)
+def test_type_compatibility(source, target, expected) -> None:
+    assert is_type_compatible(source, target) is expected
+
+
+def test_strict_any() -> None:
+    assert not is_type_compatible(Any, int, strict=True)
+    assert is_type_compatible(Any, object, strict=True)
+    assert is_type_compatible(str, Any, strict=True)
+    assert not is_type_compatible(list[Any], Sequence[int], strict=True)
+    assert not is_type_compatible(list, list[int], strict=True)
+    assert is_type_compatible(list, list[int])
+
+
+def test_invalid_annotations() -> None:
+    with pytest.raises(TypeError):
+        is_type_compatible(5, int)
+    with pytest.raises(TypeError):
+        is_type_compatible(list[int], "unresolved")
+
+
+def test_function_pipeline() -> None:
+    def source(num: int) -> list[int]:
+        raise AssertionError("not called")
+
+    def sink(items: list[int]) -> Any:
+        raise AssertionError("not called")
+
+    def invalid(items: list[str]) -> None:
+        raise AssertionError("not called")
+
+    assert functions_compatible(source, sink)
+    assert functions_compatible(sink, source)
+    assert not functions_compatible(sink, source, strict=True)
+    assert not functions_compatible(source, invalid)
+
+
+def test_one_positional_argument() -> None:
+    def source() -> int:
+        return 3
+
+    def optional(value: int, count: int = 0) -> None:
+        pass
+
+    def missing(value: int, count: int) -> None:
+        pass
+
+    def keyword(*, value: int) -> None:
+        pass
+
+    def variadic(*values: int) -> None:
+        pass
+
+    def strings(*values: str) -> None:
+        pass
+
+    assert functions_compatible(source, optional)
+    assert not functions_compatible(source, missing)
+    assert not functions_compatible(source, keyword)
+    assert not functions_compatible(source, source)
+    assert functions_compatible(source, variadic)
+    assert not functions_compatible(source, strings)
+
+
+def test_methods_and_unannotated_functions() -> None:
+    class Pipeline:
+        def produce(self) -> Sub:
+            return Sub()
+
+        def consume(self, x: Target, /) -> None:
+            pass
+
+    pipeline = Pipeline()
+    assert functions_compatible(pipeline.produce, pipeline.consume)
+    assert functions_compatible(lambda: None, pipeline.consume)
+    assert not functions_compatible(lambda: None, pipeline.consume, strict=True)
+    assert not functions_compatible(pipeline.produce, Pipeline.consume)
+
+
+def test_coroutine_result_is_not_awaited() -> None:
+    async def compute() -> int:
+        return 1
+
+    def consume(value: int) -> None:
+        pass
+
+    assert not functions_compatible(compute, consume)
+
+
+def test_tuple_with_a_repeated_type() -> None:
+    assert is_type_compatible(tuple[Sub, Sub], tuple[Target, Target])
+
+
+def test_callable_ellipsis_and_variance() -> None:
+    assert is_type_compatible(Callable[[int], bool], Callable[..., int])
+    assert not is_type_compatible(Callable[..., int], Callable[[int], int], strict=True)
+    assert not is_type_compatible(Callable[[int], str], Callable[[bool], int])
+
+
+def test_annotations_are_not_arbitrary_values() -> None:
+    with pytest.raises(TypeError):
+        is_type_compatible(3, 5)
+
+
+def test_class_and_callable_instance() -> None:
+    class Create:
+        def __call__(self) -> Sub:
+            return Sub()
+
+    class Consume:
+        def __init__(self, value: Target):
+            pass
+
+    assert functions_compatible(Create(), Consume)
+    assert functions_compatible(Sub, Consume)
+    assert not functions_compatible(Create, Consume)
+
+
+def test_type_variable_constraints() -> None:
+    constrained = TypeVar("constrained", str, int)
+    bound = TypeVar("bound", bound=Target)
+    assert is_type_compatible(constrained, int | str)
+    assert not is_type_compatible(constrained, str)
+    assert is_type_compatible(bound, Target)
+    assert not is_type_compatible(bound, Sub)
+
+
+def test_parameterized_alias() -> None:
+    alias = TypeAliasType("Vector", list[T], type_params=(T,))
+    assert is_type_compatible(alias[int], list[int])
+    assert not is_type_compatible(alias[str], list[int])
+
+
+def test_known_sequence_items() -> None:
+    assert is_type_compatible(str, Sequence[str], strict=True)
+    assert is_type_compatible(bytes, Iterable[int], strict=True)
+    assert is_type_compatible(range, Sequence[int], strict=True)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 695")
+def test_parametrized_aliases() -> None:
+    from .dummymodule_py312 import Growing, Identity, Recursive
+
+    assert is_type_compatible(Identity[Identity[int]], int)
+    with pytest.raises(TypeError, match="recursive"):
+        is_type_compatible(Recursive[int], Recursive[str])
+    with pytest.raises(TypeError, match="recursive"):
+        is_type_compatible(Growing[str], str)
+
+
+def test_partial_producers_and_consumers() -> None:
+    def source() -> int:
+        raise AssertionError
+
+    def convert(prefix: str, amount: int) -> str:
+        raise AssertionError
+
+    def needs_number(n: int) -> None:
+        raise AssertionError
+
+    def wants_text(text: str) -> None:
+        raise AssertionError
+
+    def accepts_async(value: Awaitable[str]) -> None:
+        raise AssertionError
+
+    async def compute(n: int) -> str:
+        raise AssertionError
+
+    f = partial(convert, "prefix")
+    assert functions_compatible(source, f, strict=True)
+    assert functions_compatible(f, wants_text, strict=True)
+    assert not functions_compatible(f, needs_number)
+    assert not functions_compatible(source, partial(convert, amount=1))
+    assert not functions_compatible(source, partial(f, 2))
+    assert functions_compatible(partial(compute, 3), accepts_async, strict=True)
+    assert not functions_compatible(partial(compute, 3), wants_text)
+
+
+def test_constructor_and_callable_instance_annotations() -> None:
+    class Factory(Generic[T]):
+        def __call__(self) -> int:
+            return 0
+
+    assert not is_type_compatible(type[int], Callable[[], str])
+    assert is_type_compatible(type[Sub], Callable[..., Target], strict=True)
+    assert not is_type_compatible(type[Sub], Callable[[], Target], strict=True)
+    assert not is_type_compatible(Factory[str], Callable[[], str], strict=True)

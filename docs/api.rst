@@ -12,6 +12,10 @@ Type checking
 
 .. autofunction:: check_type
 
+.. autofunction:: is_type_compatible
+
+.. autofunction:: functions_compatible
+
 .. autoclass:: NoBool
 
 .. autodecorator:: typechecked

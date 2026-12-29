@@ -113,6 +113,59 @@ elements of a list, annotate the element type (``list[Count]``). The marker does
 not change static typing. For example, an integer still satisfies
 ``Annotated[float, NoBool]``.
 
+Comparing annotations and function pipelines
+--------------------------------------------
+
+Use :func:`is_type_compatible` when you know the types but do not yet have
+a value. Argument order matters. The first type is what you can supply and
+the second is what the receiver accepts::
+
+    from collections.abc import Sequence
+
+    from typeguard import is_type_compatible
+
+    assert is_type_compatible(list[bool], Sequence[int])
+    assert not is_type_compatible(list[bool], list[int])
+
+A read-only sequence of integers can expose booleans. A mutable list of
+integers would allow a caller to insert an integer into a list of booleans.
+
+For a pipeline, :func:`functions_compatible` checks whether a consumer can
+take its producer's result as its only positional argument::
+
+    from typing import Any
+
+    from typeguard import functions_compatible
+
+    def produce(x: int) -> list[int]:
+        return [x]
+
+    def consume(items: list[int]) -> Any:
+        return items
+
+    assert functions_compatible(produce, consume)
+    assert functions_compatible(consume, produce)
+    assert not functions_compatible(consume, produce, strict=True)
+
+By default, an unknown type such as ``Any`` is compatible in either direction.
+With ``strict=True``, an unknown result cannot guarantee a more specific
+input. Missing annotations are treated as ``Any``. An async producer
+supplies a coroutine, since the pipeline does not await its result.
+For a ``functools.partial``, the remaining parameters determine the
+call shape and the underlying function supplies the annotations. A
+constructor type such as ``type[Widget]`` specifies its result but does
+not describe which arguments the constructor accepts.
+
+Use trusted functions only. Resolving their annotations may execute annotation
+expressions. These helpers compare resolved forms including unions, literals
+and common generic collections. They do not perform overload resolution,
+infer relationships between separate uses of a type variable, or implement
+arbitrary generic inheritance mappings. Recursive annotations and comparisons
+deeper than 64 levels raise :exc:`TypeError`. Unresolved annotations may raise
+:exc:`NameError` or :exc:`TypeError`. Keep using :func:`check_type` to validate
+actual values.
+
+
 Using the decorator
 -------------------
 
