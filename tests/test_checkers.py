@@ -2420,6 +2420,25 @@ class TestTypeAliasType:
     def test_parametrized_valid(self):
         check_type([1], self.Boxed[int])
 
+    def test_parametrized_class_alias(self):
+        check_type(list, type[self.Boxed[int]])
+        with pytest.raises(TypeCheckError, match="is not a subclass of list"):
+            check_type(dict, type[self.Boxed[int]])
+
+    def test_nested_class_alias(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        check_type(bool, type[Identity[Identity[int]]])
+        with pytest.raises(TypeCheckError, match="is not a subclass of int"):
+            check_type(str, type[Identity[Identity[int]]])
+
+    def test_none_alias_argument(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        check_type(None, Identity[None])
+        with pytest.raises(TypeCheckError):
+            check_type(1, Identity[None])
+        with pytest.raises(TypeCheckError, match="is not a subclass of NoneType"):
+            check_type(int, type[Identity[None]])
+
     def test_parametrized_bad_value(self):
         pytest.raises(TypeCheckError, check_type, ["a"], self.Boxed[int]).match(
             r"item 0 of list is not an instance of int"

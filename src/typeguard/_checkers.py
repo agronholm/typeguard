@@ -854,8 +854,15 @@ def check_class(  # noqa: C901
 
             seen_aliases.add(expected_class)
             expected_class = expected_class.__value__
-        elif get_origin(expected_class) is Annotated:
+        elif (origin := get_origin(expected_class)) is Annotated:
             expected_class = get_args(expected_class)[0]
+        elif type(origin) in type_alias_types and get_args(expected_class):
+            if seen_aliases is None:
+                seen_aliases = set()
+
+            expected_class = _expand_parametrized_aliases(expected_class, seen_aliases)
+            if expected_class is _missing:
+                return
         elif expected_class.__class__ is NewType:
             expected_class = expected_class.__supertype__
         else:
@@ -1664,11 +1671,11 @@ def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
 
 def _expand_parametrized_aliases(
     annotation: Any, seen_aliases: set[tuple[int, tuple[Any, ...]]]
-) -> Any | None:
+) -> Any:
     """Substitute parametrized aliases until the annotation is not one of them.
 
     Leave bare aliases for the normal lookup loop, which preserves their
-    metadata. Return None if a parametrized alias repeats.
+    metadata. Return _missing for a cycle, since None is a valid alias argument.
     """
 
     while True:
@@ -1677,8 +1684,9 @@ def _expand_parametrized_aliases(
             return annotation
         args = get_args(annotation)
         key = (id(origin_type), _hashable_alias_args(args))
-        if key in seen_aliases:
-            return None
+        # Growing aliases such as A[T] = A[list[T]] never repeat a key.
+        if key in seen_aliases or get_origin(origin_type.__value__) is origin_type:
+            return _missing
         seen_aliases.add(key)
         annotation = substitute_type_alias_args(origin_type, args)
 
@@ -1758,7 +1766,7 @@ def check_type_internal(  # noqa: C901
                     seen_aliases = set()
 
                 annotation = _expand_parametrized_aliases(annotation, seen_aliases)
-                if annotation is None:
+                if annotation is _missing:
                     return
             else:
                 break

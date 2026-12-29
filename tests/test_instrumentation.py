@@ -737,6 +737,11 @@ class TestParametrized:
 
 
 class TestTypeAlias:
+    def test_growing_class_alias(self, dummymodule_py312):
+        alias = dummymodule_py312.Growing[int]
+        assert check_type(int, type[alias]) is int
+        assert check_type(1, alias) == 1
+
     @pytest.mark.parametrize("name", ["Cyclic", "Indirect"])
     def test_cyclic_class_alias(self, dummymodule_py312, name):
         alias = getattr(dummymodule_py312, name)
