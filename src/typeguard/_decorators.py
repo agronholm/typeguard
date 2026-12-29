@@ -295,12 +295,26 @@ def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionTyp
         frame = cast(FrameType, inspect.currentframe())
         frame = cast(FrameType, frame.f_back)
         frame_locals = cast(FrameType, frame.f_back).f_locals
+
+        # PEP 695 type parameters live in a scope that has already been left, so they
+        # can't be found in the caller's locals. While a method is being decorated in
+        # the class body, those of the class are only available in that namespace.
+        type_params = {
+            param.__name__: param
+            for param in (
+                *frame_locals.get("__type_params__", ()),
+                *getattr(owner, "__type_params__", ()),
+                *getattr(f, "__type_params__", ()),
+            )
+        }
         cells: list[CellType] = []
         for key in new_code.co_freevars:
             if key == "__class__" and owner is not None:
                 # Annotation instrumentation can introduce a class cell that was not
                 # present in the original method. Bind it to the class being decorated.
                 cells.append(make_cell(owner))
+            elif key in type_params:
+                cells.append(make_cell(type_params[key]))
             elif key in instrumentor.names_used_in_annotations:
                 # Find the value and make a new cell from it
                 value = frame_locals[key] if key in frame_locals else ForwardRef(key)
