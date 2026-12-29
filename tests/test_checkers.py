@@ -1219,6 +1219,16 @@ class TestTypedDict:
 
         check_type({"x": 6, "y": 7, "z": "foo"}, DummyDict)
 
+    @pytest.mark.parametrize("key", [1, b"y"])
+    def test_extra_items_non_string_key(self, key):
+        from typing_extensions import TypedDict
+
+        class DummyDict(TypedDict, extra_items=int):
+            x: int
+
+        with pytest.raises(TypeCheckError, match="is not an instance of str"):
+            check_type({"x": 6, "y": 7, key: 8}, DummyDict)
+
     @pytest.mark.parametrize(
         "extra_type",
         [

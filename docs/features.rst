@@ -230,7 +230,9 @@ The following types from the standard library have specialized support:
        | :data:`typing.TypeIs`
      - Checked as :class:`bool`
    * - :class:`typing.TypedDict`
-     - Contents are typechecked; On Python 3.8 and earlier, ``total`` from superclasses
+     - Contents are typechecked. When ``extra_items`` is specified, extra keys must be
+       strings and their values must match the specified type.
+       On Python 3.8 and earlier, ``total`` from superclasses
        is not respected (see `#101`_ for more information); On Python 3.9.0, false
        positives can happen when constructing :class:`typing.TypedDict` classes using
        old-style syntax (see `issue 42059`_)
