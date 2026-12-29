@@ -1,3 +1,0 @@
-Improved compatibility with coverage.py by preserving source locations and
-overload declarations when instrumenting code
-(PR by @Kakadus)

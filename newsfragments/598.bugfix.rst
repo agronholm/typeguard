@@ -1,4 +1,0 @@
-Fixed protocol checks skipping required properties and leaking exceptions raised
-by attribute or method lookups. Missing properties now cause a ``TypeCheckError``
-without invoking their getters
-(PR by @feiiiiii5)

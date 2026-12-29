@@ -3,6 +3,184 @@ This library adheres to
 
 .. towncrier release notes start
 
+v4.8.0
+======
+
+Features
+--------
+
+- Added optional checking of concrete type arguments inherited from generic base classes. (#21)
+- Added optional type checking for generated dataclass initializers. (#161)
+- Added a new ``warn_on_unchecked_types`` configuration option (disabled by default).
+  When enabled, the instrumenter emits an ``InstrumentationWarning`` for each type check
+  it skips because the annotation refers to a name that is only available during static
+  type checking (e.g. imported inside an ``if TYPE_CHECKING:`` block). A matching
+  ``--typeguard-warn-on-unchecked-types`` pytest option was also added (#347)
+- Added the ``argname`` parameter to ``check_type()`` to name the checked value in the
+  error message, like the first argument of ``check_type()`` did before v3.0
+  (PR by @cvas22) (#438)
+- Added the ``return_callback_result`` option to ``check_type()`` to use the failure
+  callback's result as a fallback. The default behavior is unchanged. (#458)
+- Added ``TYPEGUARD_DISABLE=1`` to disable ``@typechecked`` without disabling Python
+  assertions. (PR by @tage64) (#475)
+- Added an opt-in import hook setting to execute module-level type checking blocks in named packages. (#484)
+- Improved compatibility with coverage.py by preserving source locations and
+  overload declarations when instrumenting code
+  (PR by @Kakadus) (#569)
+- Added checks for previously annotated local names bound by ``for``,
+  ``with ... as`` and their async variants, including unpacked targets (#586)
+- Added type checking of the contents of ``Collection`` and ``Reversible``
+  annotations; the item type was previously ignored (#649)
+- Added type checking of the contents of ``UserDict`` and ``MappingProxyType``
+  annotations; the key and value types were previously ignored (#650)
+- Added ``NoBool`` metadata for ``Annotated`` to reject booleans in selected
+  numeric annotations. Plain ``int``, ``float`` and ``complex`` still accept booleans.
+  (PR by @jenam977-dot) (#666)
+
+
+Bugfixes
+--------
+
+- Fixed quoted forward references inside ``Callable`` annotations raising ``NameError``
+  when an instrumented function runs during a class definition (#401)
+- Fixed nested class type annotations in methods instrumented by the import hook not
+  being resolvable at call time, causing ``NameError`` for nested classes and enums
+  (PR by @HanpuLi) (#402)
+- Fixed postponed annotations such as ``pandas.Series[float]`` raising ``TypeError``
+  when the class is generic only in type stubs. Typeguard checks the runtime
+  class without modifying it. (#426)
+- Fixed classes, functions, assignments, ``type`` aliases, ``typing.TYPE_CHECKING``
+  guards and dotted imports in module-level ``if TYPE_CHECKING:`` blocks not being
+  ignored during instrumentation
+  (PR by @eldertek) (#456)
+- Sped up method instrumentation by skipping unrelated methods and nested classes
+  while keeping ``try/finally`` blocks valid (PR by @aaronlippold).
+  Also avoided repeatedly parsing simple identifiers in string constants when
+  collecting names for instrumentation. (#468)
+- Fixed ``@typechecked`` on a pytest test function discarding pytest's assertion
+  rewriting, which reduced a failing ``assert`` to a bare ``AssertionError`` with no
+  values shown. Module level test functions are now wrapped instead of recompiled, so
+  that assertion introspection survives (#477)
+- Fixed instrumentation parsing non-code string subscripts as Python expressions.
+  Preserve string keys on named mappings and string metadata on aliases of
+  ``Annotated`` even when those strings are valid Python identifiers
+  (PR by @deepakganesh78) (#513)
+- Fixed ``@typechecked`` failing when a module has no source file but the function
+  source is available through ``linecache``, as in notebook cells
+  (PR by @M-Colley) (#521)
+- Fixed the element type of ``Deque`` (``collections.deque``), ``MutableSequence`` and
+  ``MutableSet`` annotations not being checked, unlike the already supported ``List``,
+  ``Sequence``, ``Set`` and ``FrozenSet``
+  (PR by @sneha4175) (#577)
+- Fixed ``__new__()`` methods instrumented through a ``@typechecked`` class or the
+  import hook binding their defining class name to the subclass being instantiated,
+  changing the meaning of class-name references in the method body and forward-reference
+  annotations
+  (PR by @onuracar-dev) (#578)
+- Fixed parametrized PEP 695 type aliases (like ``Boxed[int]`` for
+  ``type Boxed[T] = list[T]``) being skipped entirely during type checking
+  (PR by @Cherith1222) (#579)
+- Fixed ``Never`` and ``NoReturn`` being ignored when nested inside another type
+  annotation (#580)
+- Fixed type checking of extra values in a ``TypedDict`` when ``extra_items`` is
+  wrapped in ``ReadOnly``
+  (PR by @agammann) (#596)
+- Fixed protocol checks skipping required properties and leaking exceptions raised
+  by attribute or method lookups. Missing properties now cause a ``TypeCheckError``
+  without invoking their getters
+  (PR by @feiiiiii5) (#598)
+- Fixed parametrized ``ParamSpec`` aliases (like ``Fn[[int]]`` for
+  ``type Fn[**P] = Callable[P, int]``) raising ``TypeError`` during that check,
+  and ``Annotated`` wrappers around those aliases skipping the check
+  (PR by @Cherith1222) (#602)
+- Fixed ``check_argument_types()`` not checking any argument in a module that uses
+  ``from __future__ import annotations`` (PEP 563): the string annotations from
+  ``inspect.signature()`` were passed to the checker unresolved, which warned and skipped
+  the check
+  (PR by @feiiiiii5) (#605)
+- Fixed protocol ``ClassVar`` attributes being checked for presence without checking
+  their value types
+  (PR by @AryanRG) (#606)
+- Fixed protocol checks rejecting compatible implementations of keyword-only
+  parameters. Implementations must also keep optional parameters optional, accept
+  declared keyword names even with ``*args``, avoid collisions between positional-only
+  parameters and arbitrary keywords, and accept calls without extra mandatory
+  keyword-only arguments.
+  (PR by @peterolkhov) (#617)
+- Fixed injected instrumentation names (such as ``memo``, ``TypeCheckMemo`` and the
+  ``check_*`` functions, plus the ``globals``/``locals``/``tuple``/``dict``/``str``
+  builtins called by the generated code) colliding with user code: argument names,
+  ``except ... as`` aliases, ``match`` capture names, ``global``/``nonlocal``
+  declarations and names used only in nested scopes or string annotations are now
+  taken into account when picking names for the injected code, and typeguard's own
+  internals no longer shadow the function's globals when forward references are
+  resolved
+  (PR by @tony1233200) (#618)
+- Fixed chained assignments with an unpacking target (``x, y = z = (1, "foo")``)
+  turning the value bound to the other targets into a list
+  (PR by @abhishekcpp007) (#620)
+- Fixed tuple annotations containing an unpacked tuple or ``TypeVarTuple``
+  (:pep:`646`), like ``tuple[int, *tuple[str, ...]]``, being checked as if the unpacked
+  part was a single element
+  (PR by @cvas22) (#623)
+- Fixed ``TypedDict`` items whose ``Required``, ``NotRequired`` or ``ReadOnly``
+  qualifier is wrapped in ``Annotated`` (like ``Annotated[NotRequired[int], ...]``)
+  skipping type checking of their values, and being treated as required keys when
+  given as string annotations
+  (PR by @cvas22) (#625)
+- Fixed the values of extra items in a ``TypedDict`` not being type checked when its
+  ``extra_items`` type is given as a string (:pep:`728`)
+  (PR by @cvas22) (#636)
+- Fixed ``@suppress_type_checks`` on coroutines, generators and asynchronous generators.
+  Suppression now follows the current context instead of affecting all threads and tasks.
+  New asyncio tasks normally inherit their creator's state. Suspending a decorated
+  generator restores the caller's state.
+  (PR by @feiiiiii5) (#640)
+- Fixed instrumented unpacking assignments pairing the remaining targets with the
+  wrong values when the assignment has a nested unpacking target (e.g.
+  ``((a, b), c) = ...``), which made a valid assignment raise a false
+  ``TypeCheckError`` (or report a failure for the wrong variable)
+
+  Fixed unpacking assignments with a list target (e.g. ``[x, y] = ...``) not being
+  instrumented at all, unlike the equivalent tuple target, causing the assigned
+  values to skip type checking entirely (#644)
+- Fixed ``type[None]`` crashing with ``TypeError`` instead of checking the value against
+  ``NoneType`` (#647)
+- Fixed checks of ``type[Annotated[...]]`` by unwrapping annotations and aliases,
+  including cyclic aliases (#648)
+- Fixed generator functions with a quoted return annotation (like
+  ``-> "Iterator[int]"``) raising ``TypeCheckError`` on exhaustion and not having
+  their yielded values checked, as the quoted annotation was not recognized as a
+  generator annotation
+  (PR by @Yasser-Ameur) (#651)
+- Fixed the import hook reading and writing the bytecode of modules imported by an
+  instrumented module from the typeguard-specific bytecode cache, which could make a
+  later run silently skip the type checks of those modules, or load stale instrumented
+  code for modules that were not meant to be instrumented
+  (PR by @marco8154) (#663)
+- Fixed parameterized ``Counter`` annotations accepting non-integer count values,
+  including when the key type is ``Any``
+  (PR by @Gambit-Checkmate) (#670)
+- Fixed ``NamedTuple`` subclasses skipping inherited field type checks while
+  preserving derived annotation overrides and nominal type checks
+  (PR by @Gambit-Checkmate) (#671)
+- Fixed ``IO``, ``IO[str]``, ``IO[bytes]``, ``TextIO`` and ``BinaryIO`` annotations
+  rejecting the file objects returned by ``tempfile.NamedTemporaryFile``,
+  ``tempfile.SpooledTemporaryFile`` and (on Windows) ``tempfile.TemporaryFile``
+  (PR by @N1d1as) (#677)
+- Fixed ``Annotated[Any, ...]`` crashing with ``TypeError`` and forward references
+  wrapped in ``Annotated`` or ``TypeAliasType`` silently skipping type checking (#678)
+- Fixed ``type[...]`` with a ``NewType`` argument raising ``TypeError`` instead of checking the class against the supertype. (#679)
+
+
+Improved Documentation
+----------------------
+
+- Clarified how to check every item in a collection and how direct ``check_type()``
+  calls differ from instrumented functions. The default remains ``FIRST_ITEM``. (#516)
+- Documented how to check structured NumPy arrays with a custom checker. (#517)
+
+
 4.7.0
 =====
 
