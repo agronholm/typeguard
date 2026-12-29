@@ -28,6 +28,7 @@ from ._importhook import ImportHookManager as ImportHookManager
 from ._importhook import TypeguardFinder as TypeguardFinder
 from ._importhook import install_import_hook as install_import_hook
 from ._memo import TypeCheckMemo as TypeCheckMemo
+from ._mock import check_mock_specs as check_mock_specs
 from ._suppression import suppress_type_checks as suppress_type_checks
 from ._utils import Unset as Unset
 
