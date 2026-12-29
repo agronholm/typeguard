@@ -45,6 +45,7 @@ pytest11 = {typeguard = "typeguard._pytest_plugin"}
 [dependency-groups]
 test = [
     "coverage[toml] >= 7",
+    "packaging >= 21.3",
     "pytest >= 7",
     'mypy >= 1.2.0; python_implementation != "PyPy"',
 ]
