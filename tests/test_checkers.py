@@ -1682,9 +1682,9 @@ class TestIterable:
         ).match("item 1 of list is not an instance of int")
 
     def test_dict_keys_are_checked(self):
-        pytest.raises(
-            TypeCheckError, check_type, {"a": 1}, Iterable[int]
-        ).match("item 0 of dict is not an instance of int")
+        pytest.raises(TypeCheckError, check_type, {"a": 1}, Iterable[int]).match(
+            "item 0 of dict is not an instance of int"
+        )
 
     def test_iterator_is_not_consumed(self):
         iterator = iter(["bb"])

@@ -9,7 +9,6 @@ import types
 import typing
 import warnings
 from collections.abc import (
-    Iterable,
     Mapping,
     MutableMapping,
     MutableSequence,
@@ -36,7 +35,6 @@ from typing import (
     DefaultDict,
     Dict,
     ForwardRef,
-    Iterable as TypingIterable,
     ItemsView,
     KeysView,
     List,
@@ -53,6 +51,9 @@ from typing import (
     TypeVar,
     Union,
     ValuesView,
+)
+from typing import (
+    Iterable as TypingIterable,
 )
 from unittest.mock import Mock
 
