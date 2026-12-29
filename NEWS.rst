@@ -181,8 +181,8 @@ Improved Documentation
 - Documented how to check structured NumPy arrays with a custom checker. (#517)
 
 
-4.7.0
-=====
+v4.7.0
+======
 
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
   ``OrderedDict`` annotations; the key and value types were previously ignored, and a
@@ -239,8 +239,8 @@ Improved Documentation
   values, caused by comparing the default to ``Parameter.empty`` with ``==`` instead
   of ``is`` (#608; PR by @feiiiiii5)
 
-4.6.1
-=====
+v4.6.1
+======
 
 - Fixed documentation builds failing on references to removed typing APIs and older
   typing object kinds by adding a legacy Python documentation inventory
@@ -250,8 +250,8 @@ Improved Documentation
   unwrapped, which caused the item's value type to skip type checking entirely
   (#571; PR by @jaideeppyne)
 
-4.6.0
-=====
+v4.6.0
+======
 
 - Added support for type checking against the PEP 661 ``sentinel`` type (built-in on
   Python 3.15 and available on ``typing_extensions`` for earlier Pythons)
@@ -282,22 +282,22 @@ Improved Documentation
   (#565; PR by @chuenchen309)
 - Dropped support for Python 3.9
 
-4.5.2
-=====
+v4.5.2
+======
 
 - Fixed ``IndexError`` raised from ``check_signature_compatible`` when the subject
   method has no positional parameters
   (#550; PR by @HackedRico)
 
-4.5.1
-=====
+v4.5.1
+======
 
 - Fixed iterable unpacking incorrectly calculating the cut-off offset of the item list
   when assigning remaining values to the star variable
   (#546)
 
-4.5.0
-=====
+v4.5.0
+======
 
 - Restored the ``check_argument_types()`` and ``check_return_type()`` functions that
   were dropped in v3.0.0, for users who want more fine-grained control over run-time
@@ -319,8 +319,8 @@ Improved Documentation
   falsely raising ``TypeCheckedError``
   (#535)
 
-4.4.4
-=====
+v4.4.4
+======
 
 - Fixed ``IndexError`` when using ``@typechecked`` on more than one function with the
   same name under certain circumstances
@@ -329,8 +329,8 @@ Improved Documentation
   generic class
   (#526)
 
-4.4.3
-=====
+v4.4.3
+======
 
 - Fixed ``@typechecked`` unable to find the target function or method if it or the
   containing class had PEP 695 type parameters on them
@@ -339,8 +339,8 @@ Improved Documentation
   (#522)
 - Fixed ``__type_params__`` getting lost when a function is instrumented
 
-4.4.2
-=====
+v4.4.2
+======
 
 - Fixed ``TypeCheckError`` in unpacking assignment involving properties of a parameter
   of the function (#506;
@@ -353,8 +353,8 @@ Improved Documentation
   and a matching attribute in the subject is a built-in function
   (#504)
 
-4.4.1
-=====
+v4.4.1
+======
 
 - Dropped Python 3.8 support
 - Changed the signature of ``typeguard_ignore()`` to be compatible with
@@ -373,16 +373,16 @@ Improved Documentation
   ``NotRequired`` is a forward reference
   (#454)
 
-4.4.0
-=====
+v4.4.0
+======
 
 - Added proper checking for method signatures in protocol checks
   (#465)
 - Fixed basic support for intersection protocols
   (#490; PR by @antonagestam)
 
-4.3.0
-=====
+v4.3.0
+======
 
 - Added support for checking against static protocols
 - Fixed some compatibility problems when running on Python 3.13
@@ -392,16 +392,16 @@ Improved Documentation
 - Fixed pytest plugin crashing on pytest version older than v7.0.0 (even if it's just
   present) (#343)
 
-4.2.1
-=====
+v4.2.1
+======
 
 - Fixed missing ``typing_extensions`` dependency for Python 3.12
   (#444)
 - Fixed deprecation warning in the test suite on Python 3.13
   (#444)
 
-4.2.0
-=====
+v4.2.0
+======
 
 - Added support for specifying options for the pytest plugin via pytest config files
   (#440)
@@ -418,8 +418,8 @@ Improved Documentation
 - Fixed mapping checks against Django's ``MultiValueDict``
   (#419)
 
-4.1.5
-=====
+v4.1.5
+======
 
 - Fixed ``Callable`` erroneously rejecting a callable that has the requested amount of
   positional arguments but they have defaults
@@ -428,8 +428,8 @@ Improved Documentation
   removed from them by the AST transformer
   (#399)
 
-4.1.4
-=====
+v4.1.4
+======
 
 - Fixed ``AttributeError`` where the transformer removed elements from a PEP 604 union
   (#384)
@@ -446,8 +446,8 @@ Improved Documentation
   where this method is already invoked before the class has finished initializing
   (#398)
 
-4.1.3
-=====
+v4.1.3
+======
 
 - Dropped Python 3.7 support
 - Fixed ``@typechecked`` optimization causing compilation of instrumented code to fail
@@ -457,20 +457,20 @@ Improved Documentation
 - Fixed placement of injected typeguard imports with respect to ``__future__`` imports
   and module docstrings (#385)
 
-4.1.2
-=====
+v4.1.2
+======
 
 - Fixed ``Any`` being removed from a subscript that still contains other elements
   (#373)
 
-4.1.1
-=====
+v4.1.1
+======
 
 - Fixed ``suppress_type_checks()`` causing annotated variable assignments to always
   assign ``None`` (#380)
 
-4.1.0
-=====
+v4.1.0
+======
 
 - Added support for passing a tuple as ``expected_type`` to ``check_type()``, making it
   more of a drop-in replacement for ``isinstance()``
@@ -479,8 +479,8 @@ Improved Documentation
   contents, thus typically causing ``NameError`` to be raised when run
   (#372)
 
-4.0.1
-=====
+v4.0.1
+======
 
 - Fixed handling of ``typing_extensions.Literal`` on Python 3.8 and 3.9 when
   ``typing_extensions>=4.6.0`` is installed
@@ -495,13 +495,13 @@ Improved Documentation
 - Fixed ``frozenset`` not being checked
   (#367)
 
-4.0.0
-=====
+v4.0.0
+======
 
 - No changes
 
-4.0.0rc6
-========
+v4.0.0rc6
+=========
 
 - Fixed ``@typechecked`` optimization causing compilation of instrumented code to fail
   when an ``if`` block was left empty by the AST transformer
@@ -509,8 +509,8 @@ Improved Documentation
 - Fixed the AST transformer trying to parse the second argument of ``typing.Annotated``
   as a forward reference (#353)
 
-4.0.0rc5
-========
+v4.0.0rc5
+=========
 
 - Added ``InstrumentationWarning`` to the public API
 - Changed ``@typechecked`` to skip instrumentation in optimized mode, as in typeguard
@@ -523,8 +523,8 @@ Improved Documentation
   forward reference
 - Fixed instrumentation using the wrong "self" type in the ``__new__()`` method
 
-4.0.0rc4
-========
+v4.0.0rc4
+=========
 
 - Fixed imports guarded by ``if TYPE_CHECKING:`` when used with subscripts
   (``SomeType[...]``) being replaced with ``Any[...]`` instead of just ``Any``
@@ -539,14 +539,14 @@ Improved Documentation
   ``def foo(x: type, type: str): ...``)
 - Don't check against unions where one of the elements is ``Any``
 
-4.0.0rc3
-========
+v4.0.0rc3
+=========
 
 - Fixed ``typing.Literal`` subscript contents being evaluated as forward references
 - Fixed resolution of forward references in type aliases
 
-4.0.0rc2
-========
+v4.0.0rc2
+=========
 
 - The ``.pyc`` files now use a version-based optimization suffix in the file names so as
   not to cause the interpreter to load potentially faulty/incompatible cached bytecode
@@ -556,8 +556,8 @@ Improved Documentation
 - Fixed compilation error when a type annotation contains a type guarded by
   ``if TYPE_CHECKING:``
 
-4.0.0rc1
-========
+v4.0.0rc1
+=========
 
 - **BACKWARD INCOMPATIBLE** ``check_type()`` no longer uses the global configuration.
   It now uses the default configuration values, unless overridden with an explicit
@@ -581,8 +581,8 @@ Improved Documentation
 - Fixed checking non-dictionary objects against a ``TypedDict`` annotation
   (PR by Tolker-KU)
 
-3.0.2
-=====
+v3.0.2
+======
 
 - Improved warnings by ensuring that they target user code and not Typeguard internal
   code
@@ -593,8 +593,8 @@ Improved Documentation
   the target tuple
 - Fixed variable multi-assignment (``a = b = c = ...``) being type checked incorrectly
 
-3.0.1
-=====
+v3.0.1
+======
 
 - Improved the documentation
 - Fixed assignment unpacking (``a, b = ...``) being checked incorrectly
@@ -602,8 +602,8 @@ Improved Documentation
   ``@contextmanager`` when applied to a class
 - Fixed ``py.typed`` missing from the wheel when not building from a git checkout
 
-3.0.0
-=====
+v3.0.0
+======
 
 - **BACKWARD INCOMPATIBLE** Dropped the ``argname``, ``memo``, ``globals`` and
   ``locals`` arguments from ``check_type()``
@@ -653,29 +653,29 @@ Improved Documentation
   and ``**kwargs``)
 - Fixed checks against ``unittest.Mock`` and derivatives being done in the wrong place
 
-2.13.3
-======
+v2.13.3
+=======
 
 - Fixed ``TypeError`` when using typeguard within ``exec()`` (where ``__module__`` is ``None``)
   (PR by Andy Jones)
 - Fixed ``TypedDict`` causing ``TypeError: TypedDict does not support instance and class checks``
   on Python 3.8 with standard library (not ``typing_extensions``) typed dicts
 
-2.13.2
-======
+v2.13.2
+=======
 
 - Fixed ``typing_extensions`` being imported unconditionally on Python < 3.9
   (bug introduced in 2.13.1)
 
-2.13.1
-======
+v2.13.1
+=======
 
 - Fixed ``@typechecked`` replacing abstract properties with regular properties
 - Fixed any generic type subclassing ``Dict`` being mistakenly checked as ``TypedDict`` on
   Python 3.10
 
-2.13.0
-======
+v2.13.0
+=======
 
 - Added support for returning ``NotImplemented`` from binary magic methods (``__eq__()`` et al)
 - Added support for checking union types (e.g. ``Type[Union[X, Y]]``)
@@ -687,24 +687,24 @@ Improved Documentation
 - Fixed broken ``TypeVar`` checks – variance is now (correctly) disregarded, and only bound types
   and constraints are checked against (but type variable resolution is not done)
 
-2.12.1
-======
+v2.12.1
+=======
 
 - Fixed ``AttributeError`` when ``__code__`` is missing from the checked callable (PR by epenet)
 
-2.12.0
-======
+v2.12.0
+=======
 
 - Added ``@typeguard_ignore`` decorator to exclude specific functions and classes from
   runtime type checking (PR by Claudio Jolowicz)
 
-2.11.1
-======
+v2.11.1
+=======
 
 - Fixed compatibility with Python 3.10
 
-2.11.0
-======
+v2.11.0
+=======
 
 - Added support for type checking class properties (PR by Ethan Pronovost)
 - Fixed static type checking of ``@typechecked`` decorators (PR by Kenny Stauffer)
@@ -712,8 +712,8 @@ Improved Documentation
 - Allowed ``memoryview`` objects to pass as ``bytes`` (like MyPy does)
 - Shortened tracebacks (PR by prescod)
 
-2.10.0
-======
+v2.10.0
+=======
 
 - Added support for Python 3.9 (PR by Csergő Bálint)
 - Added support for nested ``Literal``
@@ -725,13 +725,13 @@ Improved Documentation
 - Install the pytest plugin earlier in the test run to support more use cases
   (PR by Wouter Bolsterlee)
 
-2.9.1
-=====
+v2.9.1
+======
 
 - Fixed ``ImportError`` on Python < 3.8 when ``typing_extensions`` was not installed
 
-2.9.0
-=====
+v2.9.0
+======
 
 - Upped the minimum Python version from 3.5.2 to 3.5.3
 - Added support for ``typing.NoReturn``
@@ -743,8 +743,8 @@ Improved Documentation
 - Fixed forward references in ``TypedDict`` not being resolved
 - Fixed checking against recursive types
 
-2.8.0
-=====
+v2.8.0
+======
 
 - Added support for the ``Mock`` and ``MagicMock`` types (PR by prescod)
 - Added support for ``typing_extensions.Literal`` (PR by Ryan Rowe)
@@ -752,16 +752,16 @@ Improved Documentation
 - Fixed checking against bound type variables with ``check_type()`` without a call memo
 - Fixed error message when checking against a ``Union`` containing a ``Literal``
 
-2.7.1
-=====
+v2.7.1
+======
 
 - Fixed ``@typechecked`` returning ``None`` when called with ``always=True`` and Python runs in
   optimized mode
 - Fixed performance regression introduced in v2.7.0 (the ``getattr_static()`` call was causing a 3x
   slowdown)
 
-2.7.0
-=====
+v2.7.0
+======
 
 - Added support for ``typing.Protocol`` subclasses
 - Added support for ``typing.AbstractSet``
@@ -769,8 +769,8 @@ Improved Documentation
 - Fixed no error reported on unknown keys with ``TypedDict``
 - Removed support of default values in ``TypedDict``, as they are not supported in the spec
 
-2.6.1
-=====
+v2.6.1
+======
 
 - Fixed import errors when using the import hook and trying to import a module that has both a
   module docstring and ``__future__`` imports in it
@@ -789,23 +789,23 @@ Improved Documentation
 - Fixed inadvertent ``TypeError`` when checking against a type variable that has constraints or
   a bound type expressed as a forward reference
 
-2.6.0
-=====
+v2.6.0
+======
 
 - Added a :pep:`302` import hook for annotating functions and classes with ``@typechecked``
 - Added a pytest plugin that activates the import hook
 - Added support for ``typing.TypedDict``
 - Deprecated ``TypeChecker`` (will be removed in v3.0)
 
-2.5.1
-=====
+v2.5.1
+======
 
 - Fixed incompatibility between annotated ``Iterable``, ``Iterator``, ``AsyncIterable`` or
   ``AsyncIterator`` return types and generator/async generator functions
 - Fixed ``TypeError`` being wrapped inside another TypeError (PR by russok)
 
-2.5.0
-=====
+v2.5.0
+======
 
 - Added yield type checking via ``TypeChecker`` for regular generators
 - Added yield, send and return type checking via ``@typechecked`` for regular and async generators
@@ -820,38 +820,38 @@ Improved Documentation
 
 .. _python/typing#552: https://github.com/python/typing/issues/552
 
-2.4.1
-=====
+v2.4.1
+======
 
 - Fixed broken packaging configuration
 
-2.4.0
-=====
+v2.4.0
+======
 
 - Added :pep:`561` support
 - Added support for empty tuples (``Tuple[()]``)
 - Added support for ``typing.Literal``
 - Make getting the caller frame faster (PR by Nick Sweeting)
 
-2.3.1
-=====
+v2.3.1
+======
 
 - Fixed thread safety issue with the type hints cache (PR by Kelsey Francis)
 
-2.3.0
-=====
+v2.3.0
+======
 
 - Added support for ``typing.IO`` and derivatives
 - Fixed return type checking for coroutine functions
 - Dropped support for Python 3.4
 
-2.2.2
-=====
+v2.2.2
+======
 
 - Fixed false positive when checking a callable against the plain ``typing.Callable`` on Python 3.7
 
-2.2.1
-=====
+v2.2.1
+======
 
 - Argument type annotations are no longer unioned with the types of their default values, except in
   the case of ``None`` as the default value (although PEP 484 still recommends against this)
@@ -863,26 +863,26 @@ Improved Documentation
 - Fixed ``AttributeError`` when running with the pydev debugger extension installed
 - Fixed getting type names on ``typing.*`` on Python 3.7 (fix by Dale Jung)
 
-2.2.0
-=====
+v2.2.0
+======
 
 - Fixed compatibility with Python 3.7
 - Removed support for Python 3.3
 - Added support for ``typing.NewType`` (contributed by reinhrst)
 
-2.1.4
-=====
+v2.1.4
+======
 
 - Removed support for backports.typing, as it has been removed from PyPI
 - Fixed checking of the numeric tower (complex -> float -> int) according to PEP 484
 
-2.1.3
-=====
+v2.1.3
+======
 
 - Fixed type checks against generic classes
 
-2.1.2
-=====
+v2.1.2
+======
 
 - Fixed leak of function objects (should've used a ``WeakValueDictionary`` instead of
   ``WeakKeyDictionary``)
@@ -890,56 +890,56 @@ Improved Documentation
 - Fixed parametrized ``Type`` not working with type variables
 - Fixed type checks against variable positional and keyword arguments
 
-2.1.1
-=====
+v2.1.1
+======
 
 - Fixed formatting of README.rst so it renders properly on PyPI
 
-2.1.0
-=====
+v2.1.0
+======
 
 - Added support for ``typings.Type`` (available in Python 3.5.2+)
 - Added a third, ``sys.setprofile()`` based type checking approach (``typeguard.TypeChecker``)
 - Changed certain type error messages to display "function" instead of the function's qualified
   name
 
-2.0.2
-=====
+v2.0.2
+======
 
 - More Python 3.6 compatibility fixes (along with a broader test suite)
 
-2.0.1
-=====
+v2.0.1
+======
 
 - Fixed additional Python 3.6 compatibility issues
 
-2.0.0
-=====
+v2.0.0
+======
 
 - **BACKWARD INCOMPATIBLE** Dropped Python 3.2 support
 - Fixed incompatibility with Python 3.6
 - Use ``inspect.signature()`` in place of ``inspect.getfullargspec``
 - Added support for ``typing.NamedTuple``
 
-1.2.3
-=====
+v1.2.3
+======
 
 - Fixed ``@typechecked`` skipping the check of return value type when the type annotation was
   ``None``
 
-1.2.2
-=====
+v1.2.2
+======
 
 - Fixed checking of homogeneous Tuple declarations (``Tuple[bool, ...]``)
 
-1.2.1
-=====
+v1.2.1
+======
 
 - Use ``backports.typing`` when possible to get new features on older Pythons
 - Fixed incompatibility with Python 3.5.2
 
-1.2.0
-=====
+v1.2.0
+======
 
 - Fixed argument counting when a class is checked against a Callable specification
 - Fixed argument counting when a functools.partial object is checked against a Callable
@@ -947,39 +947,39 @@ Improved Documentation
 - Added checks against mandatory keyword-only arguments when checking against a Callable
   specification
 
-1.1.3
-=====
+v1.1.3
+======
 
 - Gracefully exit if ``check_type_arguments`` can't find a reference to the current function
 
-1.1.2
-=====
+v1.1.2
+======
 
 - Fixed TypeError when checking a builtin function against a parametrized Callable
 
-1.1.1
-=====
+v1.1.1
+======
 
 - Fixed improper argument counting with bound methods when typechecking callables
 
-1.1.0
-=====
+v1.1.0
+======
 
 - Eliminated the need to pass a reference to the currently executing function to
   ``check_argument_types()``
 
-1.0.2
-=====
+v1.0.2
+======
 
 - Fixed types of default argument values not being considered as valid for the argument
 
-1.0.1
-=====
+v1.0.1
+======
 
 - Fixed type hints retrieval being done for the wrong callable in cases where the callable was
   wrapped with one or more decorators
 
-1.0.0
-=====
+v1.0.0
+======
 
 - Initial release
