@@ -1209,6 +1209,7 @@ class TestTypedDict:
 
             class DummyDict(typing_provider.TypedDict, extra_items=Union[str, int]):
                 x: int
+
         except TypeError as exc:
             if "unexpected keyword argument 'extra_items'" in str(exc):
                 pytest.skip(
@@ -1283,6 +1284,7 @@ class TestTypedDict:
 
             class DummyDict(typing_provider.TypedDict, extra_items=Union[str, int]):
                 x: int
+
         except TypeError as exc:
             if "unexpected keyword argument 'extra_items'" in str(exc):
                 pytest.skip(
@@ -1318,6 +1320,7 @@ class TestTypedDict:
 
             class DummyDict(typing_provider.TypedDict, extra_items=extra_type):
                 x: int
+
         except TypeError as exc:
             if "unexpected keyword argument 'extra_items'" in str(exc):
                 pytest.skip(
@@ -1354,6 +1357,7 @@ class TestTypedDict:
 
             class DummyDict(typing_provider.TypedDict, extra_items=extra_type):
                 pass
+
         except TypeError as exc:
             if "unexpected keyword argument 'extra_items'" in str(exc):
                 pytest.skip(
@@ -2799,6 +2803,7 @@ class TestProtocol:
 
                 def meth(self, value: int = 0) -> int:
                     return value
+
             else:
 
                 def meth(self, value: int) -> int:

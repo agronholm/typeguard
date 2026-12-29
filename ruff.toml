@@ -5,6 +5,8 @@ src = ["src"]
 "tests/dummymodule_py312.py" = "py312"
 
 [format]
+preview = true
+quote-style = "preserve"
 exclude = ["tests/mypy/negative.py"]
 
 [lint]

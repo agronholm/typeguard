@@ -1571,12 +1571,10 @@ def _bind_type_alias_params(
         param: args[offset] for offset, param in enumerate(type_params[:index])
     }
     bound[type_params[index]] = tuple(args[index:stop])
-    bound.update(
-        {
-            param: args[stop + offset]
-            for offset, param in enumerate(type_params[index + 1 :])
-        }
-    )
+    bound.update({
+        param: args[stop + offset]
+        for offset, param in enumerate(type_params[index + 1 :])
+    })
     return bound
 
 
@@ -1896,13 +1894,11 @@ origin_type_checkers: dict[
 }
 
 if sys.version_info >= (3, 11):
-    origin_type_checkers.update(
-        {
-            typing.LiteralString: check_literal_string,
-            typing.Never: check_never,
-            typing.Self: check_self,
-        }
-    )
+    origin_type_checkers.update({
+        typing.LiteralString: check_literal_string,
+        typing.Never: check_never,
+        typing.Self: check_self,
+    })
 
 if sys.version_info >= (3, 13):
     origin_type_checkers[typing.TypeIs] = check_typeguard
