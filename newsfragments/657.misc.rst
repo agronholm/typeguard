@@ -1,0 +1,1 @@
+Gate publication on the test suite and extract the release notes from the changelog.

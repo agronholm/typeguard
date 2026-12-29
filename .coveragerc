@@ -1,6 +1,6 @@
 [run]
 # local
-source = typeguard
+source_pkgs = typeguard, tools
 
 [report]
 show_missing = true

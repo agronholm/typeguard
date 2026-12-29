@@ -5,7 +5,7 @@ on:
   merge_group:
   push:
     branches: [main]
-    tags: ["**"]
+    # publish.yml calls this suite once for each release tag.
   workflow_dispatch:
   workflow_call:
 
