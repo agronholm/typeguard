@@ -3993,6 +3993,43 @@ class TestProtocol:
         check_type(Sub(), MyProtocol)
         check_type(Sub, type[MyProtocol])
 
+    @pytest.mark.parametrize("kind", ["instance_dict", "slot", "getattr", "module"])
+    def test_callable_stored_on_subject(self, kind: str) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, a: int) -> None:
+                pass
+
+            @staticmethod
+            def static(a: int) -> None:
+                pass
+
+        def make_subject(func):
+            if kind == "slot":
+
+                class Foo:
+                    __slots__ = "meth", "static"
+
+                subject = Foo()
+            elif kind == "getattr":
+
+                class Proxy:
+                    def __getattr__(self, name):
+                        return func
+
+                return Proxy()
+            elif kind == "module":
+                subject = types.ModuleType("mymodule")
+            else:
+                subject = types.SimpleNamespace()
+
+            subject.meth = subject.static = func
+            return subject
+
+        check_type(make_subject(lambda a: None), MyProtocol)
+        pytest.raises(
+            TypeCheckError, check_type, make_subject(lambda: None), MyProtocol
+        ).match("method has too few positional arguments")
+
 
 class TestRecursiveType:
     def test_valid(self):

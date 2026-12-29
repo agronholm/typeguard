@@ -1089,7 +1089,7 @@ def check_io(
         raise TypeCheckError("is not an I/O object")
 
 
-def check_signature_compatible(subject: type, protocol: type, attrname: str) -> None:
+def check_signature_compatible(subject: Any, protocol: type, attrname: str) -> None:
     subject_attr = getattr(subject, attrname)
     try:
         subject_sig = inspect.signature(subject_attr)
@@ -1111,16 +1111,22 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
 
             break
 
-    # Check if the subject-side method is a class method or static method
-    for klass in subject.__mro__:
-        if attrname in klass.__dict__:
-            descriptor = klass.__dict__[attrname]
-            if isinstance(descriptor, staticmethod):
-                subject_type = "static"
-            elif isinstance(descriptor, classmethod):
-                subject_type = "class"
+    # Check if the subject-side method is a class method or static method.
+    # The subject is an instance (or a module) when the callable is stored on it, in
+    # which case it's called as it is, whichever kind of method the protocol has.
+    takes_self = isclass(subject)
+    if takes_self:
+        for klass in subject.__mro__:
+            if attrname in klass.__dict__:
+                descriptor = klass.__dict__[attrname]
+                if isinstance(descriptor, staticmethod):
+                    subject_type = "static"
+                elif isinstance(descriptor, classmethod):
+                    subject_type = "class"
 
-            break
+                break
+    else:
+        subject_type = protocol_type
 
     if protocol_type == "instance" and subject_type != "instance":
         raise TypeCheckError(
@@ -1171,7 +1177,7 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
     # Remove the "self" parameters from instance methods before matching arguments.
     if protocol_type == "instance" and protocol_args:
         protocol_args.pop(0)
-    if subject_type == "instance" and subject_args:
+    if takes_self and subject_type == "instance" and subject_args:
         subject_args.pop(0)
 
     protocol_kwonlyargs = {
@@ -1399,7 +1405,17 @@ def _check_protocol(
 
             # TODO: implement assignability checks for parameter and return value
             #  annotations
-            subject = value if isclass(value) else value.__class__
+            if isclass(value):
+                subject = value
+            else:
+                class_attr = inspect.getattr_static(value.__class__, attrname, None)
+                on_instance = (
+                    class_attr is None
+                    or inspect.ismemberdescriptor(class_attr)  # a slot
+                    or attrname in getattr(value, "__dict__", ())
+                )
+                subject = value if on_instance else value.__class__
+
             try:
                 check_signature_compatible(subject, origin_type, attrname)
             except TypeCheckError as exc:
