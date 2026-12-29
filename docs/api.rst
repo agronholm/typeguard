@@ -16,6 +16,8 @@ Type checking
 
 .. autofunction:: functions_compatible
 
+.. autoclass:: CheckSignature
+
 .. autoclass:: NoBool
 
 .. autodecorator:: typechecked

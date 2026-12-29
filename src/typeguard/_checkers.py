@@ -181,19 +181,51 @@ BINARY_MAGIC_METHODS = {
 }
 
 
+class CheckSignature:
+    """
+    Optional metadata for :class:`typing.Annotated` to check the parameter
+    and return annotations of a :class:`typing.Callable`.
+    """
+
+
+def _check_callable_annotations(
+    value: Any, origin_type: Any, args: tuple[Any, ...], memo: TypeCheckMemo
+) -> None:
+    check_callable(value, origin_type, args, memo, check_annotations=True)
+
+
 def check_callable(
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
+    *,
+    check_annotations: bool = False,
 ) -> None:
     if not callable(value):
         raise TypeCheckError("is not callable")
 
     if args:
         try:
-            signature = inspect.signature(value)
-        except (TypeError, ValueError):
+            if check_annotations and sys.version_info >= (3, 14):
+                from annotationlib import Format
+
+                # Unresolved names in unchecked positions must not prevent
+                # inspecting the rest of the signature.
+                signature = inspect.signature(
+                    value, annotation_format=Format.FORWARDREF
+                )
+            else:
+                signature = inspect.signature(value)
+        except NameError as exc:
+            if check_annotations:
+                raise TypeCheckError("has an unresolved annotation") from exc
+
+            raise
+        except (TypeError, ValueError) as exc:
+            if check_annotations:
+                raise TypeCheckError("has no inspectable signature") from exc
+
             return
 
         argument_types = args[0]
@@ -238,6 +270,11 @@ def check_callable(
                     f"{len(argument_types)} but {num_positional_args} argument(s) "
                     f"declared"
                 )
+
+        if check_annotations:
+            from ._compat import check_callable_annotations
+
+            check_callable_annotations(value, signature, *args)
 
 
 def check_counter(
@@ -1881,6 +1918,15 @@ def builtin_checker_lookup(
         and any(extra is NoBool or type(extra) is NoBool for extra in extras)
     ):
         return check_number_without_bool
+
+    if (
+        extras
+        and (origin_type is Callable or origin_type is collections.abc.Callable)
+        and any(
+            item is CheckSignature or type(item) is CheckSignature for item in extras
+        )
+    ):
+        return _check_callable_annotations
 
     checker = origin_type_checkers.get(origin_type)
     if checker is not None:
