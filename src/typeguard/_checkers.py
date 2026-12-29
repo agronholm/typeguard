@@ -34,6 +34,7 @@ from typing import (
     Counter,
     DefaultDict,
     Dict,
+    Final,
     ForwardRef,
     ItemsView,
     KeysView,
@@ -1712,6 +1713,8 @@ def check_type_internal(
             elif (origin_type := get_origin(annotation)) is Annotated:
                 annotation, *extras_ = get_args(annotation)
                 extras = (*extras_, *extras)
+            elif origin_type is Final:
+                annotation = get_args(annotation)[0]
             elif type(origin_type) in type_alias_types and get_args(annotation):
                 if seen_aliases is None:
                     seen_aliases = set()

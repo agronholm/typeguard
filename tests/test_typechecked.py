@@ -17,6 +17,7 @@ from typing import (
     AsyncIterable,
     AsyncIterator,
     Dict,
+    Final,
     Generator,
     Iterable,
     Iterator,
@@ -1375,3 +1376,13 @@ class TestInjectedNameCollisions:
             assert module.foo(1) == 1
         finally:
             sys.modules.pop(name, None)
+
+
+def test_final_variable_assignment():
+    @typechecked
+    def foo() -> None:
+        x: Final[int] = "a"  # noqa: F841
+
+    pytest.raises(TypeCheckError, foo).match(
+        r"value assigned to x \(str\) is not an instance of int"
+    )

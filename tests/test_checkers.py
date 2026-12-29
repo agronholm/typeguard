@@ -29,6 +29,7 @@ from typing import (
     DefaultDict,
     Deque,
     Dict,
+    Final,
     ForwardRef,
     FrozenSet,
     ItemsView,
@@ -4240,6 +4241,20 @@ class TestAnnotated:
         assert check_type(5, Annotated[alias, "positive"]) == 5
         with pytest.raises(TypeCheckError, match="is not positive"):
             check_type(-1, Annotated[alias, "positive"])
+
+
+class TestFinal:
+    def test_valid(self):
+        check_type(1, Final[int])
+        check_type("a", Final)
+
+    def test_invalid(self):
+        pytest.raises(TypeCheckError, check_type, "a", Final[int]).match(
+            r"str is not an instance of int"
+        )
+
+    def test_annotated(self):
+        pytest.raises(TypeCheckError, check_type, ["a"], Final[Annotated[list[int], 1]])
 
 
 class TestLiteralString:
