@@ -6,6 +6,13 @@ from pytest import MonkeyPatch, Pytester
 from typeguard import CollectionCheckStrategy, ForwardRefPolicy, TypeCheckConfiguration
 
 
+@pytest.fixture(autouse=True)
+def isolate_nested_pytest(monkeypatch: MonkeyPatch) -> None:
+    # Only the outer run should collect lint and coverage. Inner pytester
+    # sessions configure the plugin and assert exact test counts.
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+
+
 @pytest.fixture
 def config(monkeypatch: MonkeyPatch) -> TypeCheckConfiguration:
     config = TypeCheckConfiguration()
