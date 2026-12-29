@@ -3107,7 +3107,7 @@ class TestProtocol:
         "instantiate",
         [pytest.param(True, id="instance"), pytest.param(False, id="class")],
     )
-    def test_success(self, typing_provider: Any, instantiate: bool) -> None:
+    def test_success(self, typing_provider: Any, instantiate: bool) -> None:  # noqa: C901
         class MyProtocol(Protocol):
             member: int
 

@@ -1,4 +1,3 @@
-# local: rule changes belong to the separate linting alignment issue.
 src = ["src"]
 
 [per-file-target-version]
@@ -11,16 +10,27 @@ exclude = ["tests/mypy/negative.py"]
 
 [lint]
 extend-select = [
-    "B0",           # flake8-bugbear
+    "C901",         # complex-structure
     "I",            # isort
-    "PGH",          # pygrep-hooks
+    "PERF401",      # manual-list-comprehension
     "UP",           # pyupgrade
+    "FA",           # flake8-future-annotations
+    "F404",         # late-future-import
+    "PYI",          # flake8-pyi
+    # local
+    "B0",           # flake8-bugbear
+    "PGH",          # pygrep-hooks
     "W",            # pycodestyle warnings
 ]
 ignore = [
-    "S307",
     "B008",
+    # local: keep runtime typing objects and fixtures that exercise the
+    # old typing aliases and Union spellings across Python versions.
     "UP006",
     "UP007",
     "UP035",
 ]
+
+# local: keep the default McCabe limit for new code. Existing dispatch
+# functions, syntax visitors and their version-dependent tests carry
+# targeted C901 exemptions to keep this a tooling-only change.

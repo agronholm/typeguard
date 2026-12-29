@@ -74,7 +74,7 @@ def _bound_names(stmt: ast.stmt) -> set[str]:
     return names
 
 
-def _include_type_checking_blocks(module: ast.Module) -> None:
+def _include_type_checking_blocks(module: ast.Module) -> None:  # noqa: C901
     """Expose explicitly imported, top-level TYPE_CHECKING branches to the transformer."""
     modules: set[str] = set()
     flags: set[str] = set()

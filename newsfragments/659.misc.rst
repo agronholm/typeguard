@@ -1,0 +1,1 @@
+Aligned the lint rules and editor settings with jaraco/skeleton.

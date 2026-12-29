@@ -16,10 +16,12 @@ repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.16.10
     hooks:
-      - id: ruff
+      # Keep automatic fixes safe for Typeguard's annotation fixtures.
+      - id: ruff-check
         args: [--fix, --show-fixes]
       - id: ruff-format
 
+  # Keep fast local feedback even without the full pytest plugin set.
   - repo: https://github.com/pre-commit/mirrors-mypy
     rev: v2.4.0
     hooks:

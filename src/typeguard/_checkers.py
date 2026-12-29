@@ -195,7 +195,7 @@ def _check_callable_annotations(
     check_callable(value, origin_type, args, memo, check_annotations=True)
 
 
-def check_callable(
+def check_callable(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -341,7 +341,7 @@ _concrete_mapping_types: dict[Any, type] = {
 }
 
 
-def check_mapping(
+def check_mapping(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -378,7 +378,7 @@ def check_mapping(
                     raise
 
 
-def check_typed_dict(
+def check_typed_dict(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -605,7 +605,7 @@ def check_collection(
                 raise
 
 
-def check_set(
+def check_set(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -665,7 +665,7 @@ def _get_unpacked_tuple_args(param: Any) -> tuple[Any, ...] | None:
     return None
 
 
-def check_tuple(
+def check_tuple(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -819,7 +819,7 @@ def check_uniontype(
     raise TypeCheckError(f"did not match any element in the union:\n{formatted_errors}")
 
 
-def check_class(
+def check_class(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -1127,7 +1127,7 @@ def check_io(
         raise TypeCheckError("is not an I/O object")
 
 
-def check_signature_compatible(subject: type, protocol: type, attrname: str) -> None:
+def check_signature_compatible(subject: type, protocol: type, attrname: str) -> None:  # noqa: C901
     subject_attr = getattr(subject, attrname)
     try:
         subject_sig = inspect.signature(subject_attr)
@@ -1367,7 +1367,7 @@ def check_protocol(
         active_checks.remove(pair)
 
 
-def _check_protocol(
+def _check_protocol(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -1711,7 +1711,7 @@ def substitute_type_alias_args(alias: Any, args: tuple[Any, ...]) -> Any:
     return value[tuple(typevar_map.get(param, param) for param in params)]
 
 
-def check_type_internal(
+def check_type_internal(  # noqa: C901
     value: Any,
     annotation: Any,
     memo: TypeCheckMemo,
@@ -1909,7 +1909,7 @@ else:
     type_alias_types = (typing_extensions.TypeAliasType,)
 
 
-def builtin_checker_lookup(
+def builtin_checker_lookup(  # noqa: C901
     origin_type: Any, args: tuple[Any, ...], extras: tuple[Any, ...]
 ) -> TypeCheckerCallable | None:
     if (
