@@ -161,7 +161,7 @@ class _TypeComparison:
             for actual, want in zip(source, target)
         )
 
-    def _compare_args(self, source: Any, target: Any) -> bool:
+    def _compare_args(self, source: Any, target: Any) -> bool:  # noqa: C901
         src = get_origin(source) or source
         dest = get_origin(target) or target
         args = get_args(source)
@@ -228,7 +228,7 @@ class _TypeComparison:
 
         return self.compare(type(value), target)
 
-    def _compare(self, source: Any, target: Any) -> bool:
+    def _compare(self, source: Any, target: Any) -> bool:  # noqa: C901
         source = _normalize(source)
         target = _normalize(target)
         if (

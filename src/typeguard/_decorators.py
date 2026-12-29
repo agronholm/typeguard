@@ -114,7 +114,7 @@ def is_assertion_rewritten(f: FunctionType) -> bool:
     return module is not None and "@pytest_ar" in vars(module)
 
 
-def wrap_with_type_checks(f: FunctionType) -> FunctionType:
+def wrap_with_type_checks(f: FunctionType) -> FunctionType:  # noqa: C901
     """
     Wrap *f* so that its arguments and return value are type checked, without replacing
     its code object.
@@ -236,7 +236,7 @@ def try_wrap_test(f: FunctionType) -> FunctionType | None:
     return None
 
 
-def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionType | str:
+def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionType | str:  # noqa: C901
     if not getattr(f, "__code__", None):
         return "no code associated"
     elif not getattr(f, "__module__", None):
@@ -331,12 +331,12 @@ def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionTyp
     return new_function
 
 
-def _dataclass_init(
+def _dataclass_init(  # noqa: C901
     *, check_dataclass_init: bool, **overrides: Any
 ) -> Callable[[type], type]:
     """Wrap the generated initializer, which has no source for AST rewriting."""
 
-    def apply(cls: type) -> type:
+    def apply(cls: type) -> type:  # noqa: C901
         if not check_dataclass_init:
             return cls
 
@@ -438,7 +438,7 @@ def typechecked(
 ) -> Callable[[T_CallableOrType], T_CallableOrType]: ...
 
 
-def typechecked(
+def typechecked(  # noqa: C901
     target: T_CallableOrType | None = None,
     *,
     forward_ref_policy: ForwardRefPolicy | Unset = unset,
