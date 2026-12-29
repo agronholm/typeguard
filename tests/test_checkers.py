@@ -1642,6 +1642,69 @@ class TestCollectionAndReversible:
         check_type({1, 2}, Collection[int])
 
 
+class TestIterable:
+    def test_bad_type(self):
+        pytest.raises(TypeCheckError, check_type, 5, Iterable[int]).match(
+            "int is not an iterable"
+        )
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param([1, 2], id="list"),
+            pytest.param((1, 2), id="tuple"),
+            pytest.param({1: "a"}, id="dict"),
+            pytest.param(range(3), id="range"),
+            pytest.param({1, 2}, id="set"),
+        ],
+    )
+    def test_valid(self, value):
+        check_type(value, Iterable[int])
+
+    def test_unparametrized(self):
+        check_type([1, "a"], Iterable)
+
+    def test_empty(self):
+        check_type([], Iterable[int])
+
+    def test_first_check_fail(self):
+        pytest.raises(TypeCheckError, check_type, ["bb"], Iterable[int]).match(
+            "item 0 of list is not an instance of int"
+        )
+
+    def test_full_check_fail(self):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            [1, "bb"],
+            Iterable[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        ).match("item 1 of list is not an instance of int")
+
+    def test_dict_keys_are_checked(self):
+        pytest.raises(
+            TypeCheckError, check_type, {"a": 1}, Iterable[int]
+        ).match("item 0 of dict is not an instance of int")
+
+    def test_iterator_is_not_consumed(self):
+        iterator = iter(["bb"])
+        check_type(
+            iterator,
+            Iterable[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        )
+        assert next(iterator) == "bb"
+
+    def test_generator_is_not_consumed(self):
+        generator = (item for item in ["bb"])
+        check_type(
+            generator,
+            Iterable[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        )
+        assert next(generator) == "bb"
+
+
 @pytest.mark.parametrize(
     "deque_type",
     [

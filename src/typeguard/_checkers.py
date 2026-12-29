@@ -9,6 +9,7 @@ import types
 import typing
 import warnings
 from collections.abc import (
+    Iterable,
     Mapping,
     MutableMapping,
     MutableSequence,
@@ -35,6 +36,7 @@ from typing import (
     DefaultDict,
     Dict,
     ForwardRef,
+    Iterable as TypingIterable,
     ItemsView,
     KeysView,
     List,
@@ -559,6 +561,31 @@ def check_collection(
 
     if args and args != (Any,):
         samples = memo.config.collection_check_strategy.iterate_samples(value)
+        for i, v in enumerate(samples):
+            try:
+                check_type_internal(v, args[0], memo)
+            except TypeCheckError as exc:
+                exc.append_path_element(f"item {i}")
+                raise
+
+
+def check_iterable(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.abc.Iterable):
+        raise TypeCheckError("is not an iterable")
+
+    if args and args != (Any,):
+        iterator = iter(value)
+        if iterator is value:
+            # Checking the items of an iterator would consume it, so only
+            # re-iterable values have their items checked.
+            return
+
+        samples = memo.config.collection_check_strategy.iterate_samples(iterator)
         for i, v in enumerate(samples):
             try:
                 check_type_internal(v, args[0], memo)
@@ -1828,6 +1855,8 @@ origin_type_checkers: dict[
     collections.abc.Sequence: check_sequence,
     Collection: check_collection,
     collections.abc.Collection: check_collection,
+    TypingIterable: check_iterable,
+    collections.abc.Iterable: check_iterable,
     Reversible: check_collection,
     collections.abc.Reversible: check_collection,
     collections.abc.Set: check_set,
