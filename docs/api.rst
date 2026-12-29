@@ -75,6 +75,8 @@ Type check suppression
 
 .. autodecorator:: typeguard_ignore
 
+.. autofunction:: check_mock_specs
+
 .. autofunction:: suppress_type_checks
 
 Exceptions and warnings

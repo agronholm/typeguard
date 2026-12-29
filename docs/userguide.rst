@@ -197,6 +197,38 @@ only trusted callables, as reading a signature can evaluate deferred
 Python annotations.
 
 
+Checking mock specifications
+----------------------------
+
+Use :func:`check_mock_specs` to validate the specification of a mock, including
+mocks nested inside containers or passed to a decorated function::
+
+    from unittest.mock import Mock
+    from typeguard import check_mock_specs, check_type
+
+    with check_mock_specs():
+        check_type((Mock(spec=int),), tuple[int])  # passes
+        check_type(Mock(), str)  # no specification to check
+        check_type(Mock(spec=int), str)  # raises TypeCheckError
+
+Standard library mocks expose the specification class through
+``__class__``. For another mock library, supply a mapping from the actual
+mock class to a function that returns its specification class or ``None``
+when the mock has no specification. For example, if your ``Stub`` objects
+store that information in ``spec``::
+
+    with check_mock_specs({Stub: lambda mock: mock.spec}):
+        check_type(Stub(int), int)
+
+Specifications are compared as types with :func:`is_type_compatible`.
+With ``check_generic_bases=True``, a concrete subclass binding such as
+``Box[int]`` also applies to mock arguments, including in generated
+dataclass initializers. A spec does not describe the contents of a mocked
+container or the return value of a mock. The setting is local to the
+current context. Leaving a nested block restores the previous extractors,
+even after an exception.
+
+
 Using the decorator
 -------------------
 

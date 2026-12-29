@@ -65,6 +65,7 @@ from typing_extensions import is_typeddict
 from ._config import ForwardRefPolicy
 from ._exceptions import TypeCheckError, TypeHintWarning
 from ._memo import TypeCheckMemo
+from ._mock import _check_mock, _mock_extractors
 from ._utils import evaluate_forwardref, get_stacklevel, get_type_name, qualified_name
 
 if sys.version_info >= (3, 15):
@@ -1759,6 +1760,9 @@ def check_type_internal(
             else:
                 break
 
+        extractors = _mock_extractors.get()
+        if extractors and _check_mock(value, annotation, extractors, memo):
+            return
         if isinstance(value, Mock):
             return
 
