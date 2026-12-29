@@ -1,47 +1,15 @@
-from importlib.metadata import version as get_version
-
-from packaging.version import parse
+from __future__ import annotations
 
 extensions = [
     "sphinx.ext.autodoc",
-    "sphinx.ext.intersphinx",
-    "sphinx_autodoc_typehints",
-    "rst.linker",
+    "jaraco.packaging.sphinx",
 ]
 
-templates_path = ["_templates"]
-source_suffix = ".rst"
 master_doc = "index"
-project = "Typeguard"
-author = "Alex Grönholm"
-copyright = "2015, " + author
+html_theme = "furo"
 
-v = parse(get_version("typeguard"))
-version = v.base_version
-release = v.public
-
-language = "en"
-
-exclude_patterns = ["_build"]
-pygments_style = "sphinx"
-autodoc_default_options = {"members": True}
-autodoc_type_aliases = {
-    "TypeCheckerCallable": "typeguard.TypeCheckerCallable",
-    "TypeCheckFailCallback": "typeguard.TypeCheckFailCallback",
-    "TypeCheckLookupCallback": "typeguard.TypeCheckLookupCallback",
-}
-todo_include_todos = False
-
-html_theme = "sphinx_rtd_theme"
-htmlhelp_basename = "typeguarddoc"
-
-intersphinx_mapping = {
-    # Keep references to removed APIs and pre-3.14 typing object kinds resolvable.
-    "legacy-python": ("https://docs.python.org/3.13/", None),
-    "python": ("https://docs.python.org/3/", None),
-}
-
-# Link issue references, PEPs and release dates in the changelog
+# Link dates and other references in the changelog
+extensions += ["rst.linker"]
 link_files = {
     "../NEWS.rst": {
         "replace": [
@@ -60,3 +28,52 @@ link_files = {
         ],
     }
 }
+
+# Be strict about any broken references
+nitpicky = True
+nitpick_ignore: list[tuple[str, str]] = []
+
+# Include Python intersphinx mapping to prevent failures
+# jaraco/skeleton#51
+extensions += ["sphinx.ext.intersphinx"]
+intersphinx_mapping = {
+    "python": ("https://docs.python.org/3", None),
+}
+
+# Preserve authored syntax for defaults
+autodoc_preserve_defaults = True
+
+# Add support for linking usernames, PyPI projects, Wikipedia pages
+github_url = "https://github.com/"
+extlinks = {
+    "user": (f"{github_url}%s", "@%s"),
+    "pypi": ("https://pypi.org/project/%s", "%s"),
+    "wiki": ("https://wikipedia.org/wiki/%s", "%s"),
+}
+extensions += ["sphinx.ext.extlinks"]
+
+# local
+# Retain Typeguard's type hint support and links to removed Python APIs.
+extensions += ["sphinx_autodoc_typehints"]
+intersphinx_mapping["legacy-python"] = ("https://docs.python.org/3.13/", None)
+autodoc_default_options = {"members": True}
+autodoc_type_aliases = {
+    "TypeCheckerCallable": "typeguard.TypeCheckerCallable",
+    "TypeCheckFailCallback": "typeguard.TypeCheckFailCallback",
+    "TypeCheckLookupCallback": "typeguard.TypeCheckLookupCallback",
+}
+
+htmlhelp_basename = "typeguarddoc"
+
+
+def set_project_metadata(app, config):
+    # The published metadata uses "Source code" instead of "Source".
+    config.source_url = config.source_url or "https://github.com/agronholm/typeguard"
+    config.package_url = config.package_url or config.source_url
+    # Some metadata writers omit the author when no email is given.
+    config.author = config.author or "Alex Grönholm"
+    config.copyright = f"2015, {config.author}"
+
+
+def setup(app):
+    app.connect("config-inited", set_project_metadata, priority=600)
