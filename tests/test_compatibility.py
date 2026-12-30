@@ -1,9 +1,32 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    ItemsView,
+    Iterable,
+    KeysView,
+    Mapping,
+    MutableMapping,
+    Sequence,
+    ValuesView,
+)
 from functools import partial
-from typing import Annotated, Any, Generic, Literal, NewType, TypeVar, Union
+from typing import (
+    AbstractSet,
+    Annotated,
+    Any,
+    AsyncContextManager,
+    ContextManager,
+    Generic,
+    Literal,
+    NewType,
+    TypeVar,
+    Union,
+)
 
 import pytest
 from typing_extensions import Never, TypeAliasType
@@ -88,6 +111,24 @@ class Consumer(Generic[T_contra]):
         (Callable[[str], int], Callable[[], int], False),
         (Bools, Sequence[int], True),
         (Bools, list[int], False),
+        (Counter[str], Mapping[str, int], True),
+        (Counter[str], dict[str, int], True),
+        (Counter[str], MutableMapping[str, int], True),
+        (Counter[bool], Mapping[int, int], False),
+        (Counter[str], Mapping[str, str], False),
+        (Counter[bool], Iterable[int], True),
+        (ItemsView[str, int], AbstractSet[tuple[str, int]], True),
+        (ItemsView[str, bool], AbstractSet[tuple[str, int]], True),
+        (ItemsView[str, int], AbstractSet[tuple[str, bool]], False),
+        (ItemsView[str, bool], Collection[tuple[str, int]], True),
+        (ItemsView[str, bool], Iterable[tuple[str, int]], True),
+        (ItemsView[str, bool], ItemsView[str, int], True),
+        (ItemsView[str, int], ItemsView[str, bool], False),
+        (KeysView[bool], KeysView[int], True),
+        (ValuesView[bool], ValuesView[int], True),
+        (ContextManager[bool], ContextManager[int], True),
+        (ContextManager[int], ContextManager[bool], False),
+        (AsyncContextManager[bool], AsyncContextManager[int], True),
     ],
 )
 def test_type_compatibility(source, target, expected) -> None:
