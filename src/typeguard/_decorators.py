@@ -7,7 +7,7 @@ import linecache
 import os
 import sys
 from collections.abc import Sequence
-from functools import partial, wraps
+from functools import cached_property, partial, partialmethod, wraps
 from inspect import (
     Parameter,
     isasyncgenfunction,
@@ -465,8 +465,9 @@ def typechecked(  # noqa: C901
 
     This can also be used as a class decorator. This will instrument all type annotated
     methods, including :func:`@classmethod <classmethod>`,
-    :func:`@staticmethod <staticmethod>`,  and :class:`@property <property>` decorated
-    methods in the class.
+    :func:`@staticmethod <staticmethod>`, :class:`@property <property>`,
+    :class:`@cached_property <functools.cached_property>` and
+    :class:`partialmethod <functools.partialmethod>` decorated methods in the class.
 
     .. note:: The decorator returns the original function or class when Python runs
         in optimized mode (``-O`` or ``-OO``) or when ``TYPEGUARD_DISABLE`` is set to
@@ -545,6 +546,38 @@ def typechecked(  # noqa: C901
                             kwargs[name] = retval
 
                 setattr(target, key, attr.__class__(**kwargs))
+            elif isinstance(attr, cached_property):
+                if is_method_of(attr.func, target):
+                    retval = instrument(attr.func, owner=target)
+                    if isfunction(retval):
+                        cached_wrapper = attr.__class__(retval)
+                        # The replacement is installed after class creation,
+                        # so __set_name__ will not run on its own.
+                        cached_wrapper.__set_name__(target, key)
+                        setattr(target, key, cached_wrapper)
+            elif isinstance(attr, partialmethod):
+                func = attr.func
+                if isinstance(func, (classmethod, staticmethod)):
+                    if is_method_of(func.__func__, target):
+                        retval = instrument(func.__func__, owner=target)
+                        if isfunction(retval):
+                            setattr(
+                                target,
+                                key,
+                                attr.__class__(
+                                    func.__class__(retval),
+                                    *attr.args,
+                                    **attr.keywords,
+                                ),
+                            )
+                elif is_method_of(func, target):
+                    retval = instrument(func, owner=target)
+                    if isfunction(retval):
+                        setattr(
+                            target,
+                            key,
+                            attr.__class__(retval, *attr.args, **attr.keywords),
+                        )
 
         return target
 

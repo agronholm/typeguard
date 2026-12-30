@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import linecache
 import os
 import subprocess
@@ -626,6 +627,64 @@ def test_staticmethod():
 
     pytest.raises(TypeCheckError, Foo().method, "bar").match(
         r'argument "x" \(str\) is not an instance of int'
+    )
+
+
+def test_cached_property():
+    @typechecked
+    class Foo:
+        @functools.cached_property
+        def value(self) -> int:
+            return "bar"  # type: ignore[return-value]
+
+    pytest.raises(TypeCheckError, lambda: Foo().value).match(
+        r"the return value \(str\) is not an instance of int"
+    )
+
+
+def test_cached_property_still_caches():
+    calls = 0
+
+    @typechecked
+    class Foo:
+        @functools.cached_property
+        def value(self) -> int:
+            nonlocal calls
+            calls += 1
+            return 42
+
+    foo = Foo()
+    assert foo.value == 42
+    assert foo.value == 42
+    assert calls == 1
+
+
+def test_partialmethod():
+    @typechecked
+    class Foo:
+        def method(self, x: int, y: int = 1) -> int:
+            return x + y
+
+        with_x = functools.partialmethod(method, 1)
+
+    assert Foo().with_x() == 2
+    pytest.raises(TypeCheckError, Foo().with_x, "bar").match(
+        r'argument "y" \(str\) is not an instance of int'
+    )
+
+
+def test_partialmethod_of_classmethod():
+    @typechecked
+    class Foo:
+        @classmethod
+        def method(cls, x: int, y: int = 1) -> int:
+            return x + y
+
+        with_x = functools.partialmethod(method, 1)
+
+    assert Foo().with_x() == 2
+    pytest.raises(TypeCheckError, Foo().with_x, "bar").match(
+        r'argument "y" \(str\) is not an instance of int'
     )
 
 

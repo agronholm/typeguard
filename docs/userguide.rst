@@ -245,7 +245,8 @@ classes, in which case all the contained methods are instrumented::
 
     @typechecked
     class SomeClass:
-        # All type annotated methods (including static and class methods and properties)
+        # All type annotated methods (including static and class methods, properties,
+        # cached properties and partial methods)
         # are type checked.
         # Does not apply to inner classes!
         def method(x: int) -> int:
