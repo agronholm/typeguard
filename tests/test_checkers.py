@@ -7,6 +7,8 @@ from collections import deque
 from contextlib import nullcontext
 from contextvars import copy_context
 from datetime import timedelta
+from decimal import Decimal
+from fractions import Fraction
 from functools import partial
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -54,6 +56,7 @@ from typing import (
     Sequence,
     Set,
     Sized,
+    SupportsRound,
     TextIO,
     Tuple,
     Type,
@@ -3997,6 +4000,23 @@ class TestProtocol:
 
         check_type(Sub(), MyProtocol)
         check_type(Sub, type[MyProtocol])
+
+    @pytest.mark.parametrize("value", [1, 1.5, Decimal("1.5"), Fraction(1, 2)])
+    def test_supports_round(self, value) -> None:
+        class MyRound(SupportsRound[int], Protocol):
+            pass
+
+        check_type(value, SupportsRound)
+        check_type(value, SupportsRound[int])
+        check_type(value, MyRound)
+
+    def test_supports_round_fail(self) -> None:
+        class NoDigits:
+            def __round__(self) -> int:
+                return 0
+
+        with pytest.raises(TypeCheckError, match="too few positional arguments"):
+            check_type(NoDigits(), SupportsRound)
 
 
 class TestRecursiveType:
