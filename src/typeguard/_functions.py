@@ -439,16 +439,21 @@ def _unpack_assignment(
 
         return iter(items), items
 
-    # Unpack the prefix before asking the iterator for the remaining items.
-    iterator = iter(value)
-    items = []
-    try:
-        for _ in range(star):
-            items.append(next(iterator))
-    except StopIteration:
-        return items, items
+    # PyPy collects the whole sequence before splitting off the prefix.
+    # Let the interpreter handle iteration and length hints in that case.
+    if star == 0 or sys.implementation.name == "pypy":
+        (*items,) = value
+    else:
+        iterator = iter(value)
+        items = []
+        try:
+            for _ in range(star):
+                items.append(next(iterator))
+        except StopIteration:
+            return items, items
 
-    items.extend(iterator)
+        items.extend(iterator)
+
     if len(items) < len(targets) - 1:
         return items, items
 

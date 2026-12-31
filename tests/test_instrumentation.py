@@ -895,6 +895,67 @@ def test_unpacking_assign_chained_star(dummymodule):
     assert output[0] is source
 
 
+def test_unpacking_assign_iterator_order(dummymodule):
+    class Source:
+        def __init__(self):
+            self.iterations = 0
+            self.items = iter(range(3))
+
+        def __iter__(self):
+            self.iterations += 1
+            return self
+
+        def __next__(self):
+            next(self.items)
+            return self.iterations
+
+    # Compare with native unpacking on the same interpreter.
+    first, *rest = Source()
+    source = Source()
+    output = [None]
+    assert dummymodule.unpacking_assign_chained_star(source, output) == (first, rest)
+    assert output[0] is source
+
+    *prefix, last = Source()
+    assert dummymodule.unpacking_assign_leading_star(Source()) == (prefix, last)
+
+
+def test_unpacking_assign_length_hint_failure(dummymodule):
+    class Source:
+        def __init__(self):
+            self.items = iter((1, 2, 3))
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return next(self.items)
+
+        def __length_hint__(self):
+            raise RuntimeError("length unavailable")
+
+    original = Source()
+    with pytest.raises(RuntimeError, match="length unavailable"):
+        _first, *_rest = original
+
+    checked = Source()
+    output = [None]
+    with pytest.raises(RuntimeError, match="length unavailable"):
+        dummymodule.unpacking_assign_chained_star(checked, output)
+
+    assert output[0] is checked
+    assert next(checked) == next(original)
+
+
+def test_unpacking_assign_error_keeps_prior_target(dummymodule):
+    source = iter(("bad", 2))
+    output = [None]
+    with pytest.raises(TypeCheckError, match="value assigned to x"):
+        dummymodule.unpacking_assign_chained_star(source, output)
+
+    assert output[0] is source
+
+
 def test_unpacking_assign_chained_mutation(dummymodule):
     class SortOnStore:
         def __setitem__(self, key, value):

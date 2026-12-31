@@ -654,6 +654,13 @@ def unpacking_assign_chained_star(source, output):
 
 
 @typechecked
+def unpacking_assign_leading_star(source):
+    last: int
+    *prefix, last = source
+    return prefix, last
+
+
+@typechecked
 def unpacking_assign_chained_view(row):
     x: int
     row["all"] = x, y = row.values()
