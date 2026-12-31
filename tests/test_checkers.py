@@ -912,7 +912,9 @@ class TestUnpackedVarPositional:
         "args, message",
         [
             pytest.param((1, "a"), None, id="match"),
-            pytest.param(("a", 1), "item 0 is not an instance of int", id="type"),
+            pytest.param(
+                ("a", 1), "item 0 of tuple is not an instance of int", id="type"
+            ),
             pytest.param((1,), "has wrong number of elements", id="length"),
         ],
     )
