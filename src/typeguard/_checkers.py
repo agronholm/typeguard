@@ -22,7 +22,7 @@ from io import BufferedIOBase, IOBase, RawIOBase, TextIOBase
 from itertools import zip_longest
 from tempfile import SpooledTemporaryFile
 from textwrap import dedent, indent
-from types import UnionType
+from types import MethodWrapperType, UnionType
 from typing import (
     IO,
     AbstractSet,
@@ -1310,7 +1310,8 @@ def check_signature_compatible(  # noqa: C901
 
     # Reuse the callable read from the subject. Look up the descriptor
     # without invoking a property or a dynamic attribute a second time.
-    takes_self = isclass(subject)
+    # When a class is checked as a callable, its own signature has no "self"
+    takes_self = isclass(subject) and subject_attr is not subject
     descriptor = inspect.getattr_static(subject, attrname, None)
     if isinstance(descriptor, staticmethod):
         subject_type = "static"
@@ -1596,6 +1597,11 @@ def _check_protocol(  # noqa: C901
                     f"is not compatible with the {origin_type.__qualname__} "
                     f"protocol because its {attrname!r} attribute is not a callable"
                 )
+
+            # The __call__ of a function, partial object or class is a generic slot
+            # wrapper with an (*args, **kwargs) signature, so inspect the object itself
+            if attrname == "__call__" and isinstance(subject_member, MethodWrapperType):
+                subject_member = value
 
             # TODO: implement assignability checks for parameter and return value
             #  annotations

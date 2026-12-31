@@ -2929,6 +2929,68 @@ class TestIntersectingProtocol:
 
 
 class TestProtocol:
+    @pytest.mark.parametrize(
+        "subject",
+        [
+            pytest.param(lambda value: None, id="function"),
+            pytest.param(partial(lambda x, value: None, 1), id="partial"),
+            pytest.param(int, id="builtin_class"),
+        ],
+    )
+    def test_callback_protocol(self, typing_provider: Any, subject: Any) -> None:
+        class Callback(typing_provider.Protocol):
+            def __call__(self, value: int) -> None:
+                pass
+
+        check_type(subject, Callback)
+
+    @pytest.mark.parametrize(
+        "subject, message",
+        [
+            pytest.param(
+                lambda: None, "has too few positional arguments", id="too_few"
+            ),
+            pytest.param(
+                lambda value, other: None,
+                "has too many mandatory positional arguments",
+                id="too_many",
+            ),
+            pytest.param(
+                partial(lambda value, other, third: None, 1),
+                "has a positional argument \\(other\\) that should be named 'value'",
+                id="partial",
+            ),
+        ],
+    )
+    def test_callback_protocol_fail(
+        self, typing_provider: Any, subject: Any, message: str
+    ) -> None:
+        class Callback(typing_provider.Protocol):
+            def __call__(self, value: int) -> None:
+                pass
+
+        with pytest.raises(TypeCheckError, match=message):
+            check_type(subject, Callback)
+
+    def test_callback_protocol_class(self, typing_provider: Any) -> None:
+        class Factory(typing_provider.Protocol):
+            def __call__(self, value: int) -> object:
+                pass
+
+        class Good:
+            def __init__(self, value: int):
+                pass
+
+        class Bad:
+            def __init__(self, value: int, other: int):
+                pass
+
+        check_type(Good, Factory)
+        with pytest.raises(
+            TypeCheckError, match="has too many mandatory positional arguments"
+        ):
+            check_type(Bad, Factory)
+
     @pytest.mark.parametrize("instantiate", [True, False], ids=["instance", "class"])
     @pytest.mark.parametrize("default", [False, True], ids=["required", "defaulted"])
     def test_keyword_only_as_standard(
