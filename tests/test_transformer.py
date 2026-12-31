@@ -2035,8 +2035,13 @@ dict[str, int])}, memo)
                     memo = TypeCheckMemo(globals(), locals())
                     x: int
                     z: bytes
-                    all = {target} = check_variable_assignment(otherfunc(), \
-[('all', Any), [('x', int), ('*y', Any), ('z', bytes)]], memo)
+                    _typeguard_value = otherfunc()
+                    try:
+                        all = check_variable_assignment(_typeguard_value, [('all', Any)], memo)
+                        {target} = check_variable_assignment(_typeguard_value, \
+[[('x', int), ('*y', Any), ('z', bytes)]], memo)
+                    finally:
+                        del _typeguard_value
                 """
             ).strip()
         )

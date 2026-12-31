@@ -3,8 +3,9 @@ from __future__ import annotations
 import sys
 import warnings
 from collections.abc import Callable as ABCCallable
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from inspect import Parameter, getattr_static, signature
+from itertools import islice
 from types import GenericAlias
 from typing import (
     Any,
@@ -421,6 +422,40 @@ def check_yield_type(
     return yieldval
 
 
+def _unpack_assignment(
+    value: Any, targets: list[tuple[str, Any]]
+) -> tuple[Iterable[Any], list[Any]]:
+    """Return the items to unpack and the values to check against each target."""
+    star = next(
+        (i for i, (name, _) in enumerate(targets) if name.startswith("*")), None
+    )
+    if star is None:
+        # Python reads at most one extra item to detect too many values.
+        items = list(islice(value, len(targets) + 1))
+        # Keep the original size in Python's "too many values" error for
+        # built-in containers. A truncated list would report the wrong size.
+        if type(value) in (list, tuple, dict):
+            return value, items
+
+        return iter(items), items
+
+    # Unpack the prefix before asking the iterator for the remaining items.
+    iterator = iter(value)
+    items = []
+    try:
+        for _ in range(star):
+            items.append(next(iterator))
+    except StopIteration:
+        return items, items
+
+    items.extend(iterator)
+    if len(items) < len(targets) - 1:
+        return items, items
+
+    end = len(items) - (len(targets) - star - 1)
+    return items, [*items[:star], items[star:end], *items[end:]]
+
+
 def check_variable_assignment(
     value: Any,
     groups: Sequence[list[tuple[str, Any]] | tuple[str, Any]],
@@ -431,28 +466,17 @@ def check_variable_assignment(
 
     value_to_return = value
     for targets in groups:
-        values_to_check: list[tuple[Any, str, Any]]
         if isinstance(targets, list):
-            values_to_check = []
+            value_to_return, assigned = _unpack_assignment(value, targets)
 
-            # Only consume single-pass iterators into a replayable value.
-            # Other targets in the chain need the original iterable.
-            iterator = iter(value_to_return)
-            if iterator is value_to_return:
-                value_to_return = list(iterator)
-                iterator = iter(value_to_return)
+            # Let Python raise the usual unpacking error.
+            if len(assigned) != len(targets):
+                break
 
-            for index, (name, annotation) in enumerate(targets):
-                if name.startswith("*"):
-                    remaining_values = list(iterator)
-                    num_remaining_targets = len(targets) - 1 - index
-                    cutoff_offset = len(remaining_values) - num_remaining_targets
-                    star_values = remaining_values[:cutoff_offset]
-                    iterator = iter(remaining_values[cutoff_offset:])
-                    values_to_check.append((star_values, name[1:], annotation))
-                else:
-                    next_value = next(iterator)
-                    values_to_check.append((next_value, name, annotation))
+            values_to_check = [
+                (item, name.removeprefix("*"), annotation)
+                for item, (name, annotation) in zip(assigned, targets, strict=True)
+            ]
         else:  # single target, no unpacking
             values_to_check = [(value,) + targets]
 

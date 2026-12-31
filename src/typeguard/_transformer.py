@@ -1736,14 +1736,12 @@ class TypeguardTransformer(NodeTransformer):
             check_required = False
             for node_target in node.targets:
                 elts: Sequence[expr]
-                if isinstance(node_target, Name):
-                    elts = [node_target]
-                    single_target = True
-                elif isinstance(node_target, (Tuple, List)):
+                if isinstance(node_target, (Tuple, List)):
                     elts = node_target.elts
                     single_target = False
                 else:
-                    continue
+                    elts = [node_target]
+                    single_target = True
 
                 annotations_: list[PreliminaryNameTypePair] = []
                 for exp in elts:
@@ -1819,12 +1817,30 @@ class TypeguardTransformer(NodeTransformer):
                         name_constant, ann = target
                         elements.append(Tuple([name_constant, ann], ctx=Load()))
 
-                targets_arg = List(elements, ctx=Load())
-                node.value = Call(
-                    func_name,
-                    [node.value, targets_arg, self._memo.get_memo_name()],
-                    [],
-                )
+                def checked(value: expr, groups: list[expr]) -> Call:
+                    targets_arg = List(groups, ctx=Load())
+                    return Call(
+                        func_name,
+                        [value, targets_arg, self._memo.get_memo_name()],
+                        [],
+                    )
+
+                if len(targets) > 1 and any(isinstance(t, list) for t in targets):
+                    # Evaluate the RHS once, but unpack it only when each target is
+                    # reached. An earlier assignment can change the iterable.
+                    temp = self._memo.get_unused_name("_typeguard_value")
+                    save = Assign([Name(temp, Store())], node.value)
+                    body: list[ast.stmt] = [
+                        Assign([lhs], checked(Name(temp, Load()), [group]))
+                        for lhs, group in zip(node.targets, elements, strict=True)
+                    ]
+                    cleanup = ast.Delete([Name(temp, ast.Del())])
+                    return [
+                        copy_location(save, node),
+                        copy_location(Try(body, [], [], [cleanup]), node),
+                    ]
+
+                node.value = checked(node.value, elements)
 
         return node
 

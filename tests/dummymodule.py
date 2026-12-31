@@ -646,5 +646,19 @@ def unpacking_assign_reusable(source):
     return x, y, z
 
 
+@typechecked
+def unpacking_assign_chained_star(source, output):
+    x: int
+    output[0] = x, *rest = source
+    return x, rest
+
+
+@typechecked
+def unpacking_assign_chained_view(row):
+    x: int
+    row["all"] = x, y = row.values()
+    return x, y
+
+
 class TypedDictWithNestedForwardRef(TypedDict):
     items: list["ModuleLocalClass"]

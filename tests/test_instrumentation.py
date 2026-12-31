@@ -848,3 +848,71 @@ def test_unpacking_assign_preserves_reusable_iterables(dummymodule):
         assert (x, y) == (1, 2)
         assert z is source
         assert list(z) == [1, 2]
+
+
+def test_unpacking_assign_preserves_iterator(dummymodule):
+    source = iter((1, 2))
+    x, y, z = dummymodule.unpacking_assign_reusable(source)
+    assert (x, y) == (1, 2)
+    assert z is source
+    assert list(z) == []
+
+
+def test_unpacking_assign_iterates_once(dummymodule):
+    items = iter((1, 2))
+
+    class Stream:
+        def __iter__(self):
+            yield from items
+
+    source = Stream()
+    assert dummymodule.unpacking_assign_reusable(source) == (1, 2, source)
+
+
+def test_unpacking_assign_too_few_values(dummymodule):
+    with pytest.raises(ValueError, match="not enough values to unpack"):
+        dummymodule.unpacking_assign_reusable(iter((1,)))
+
+    with pytest.raises(ValueError, match="not enough values to unpack"):
+        dummymodule.unpacking_assign_star_no_annotation(iter(()))
+
+    with pytest.raises(ValueError, match="not enough values to unpack"):
+        dummymodule.unpacking_assign_star_no_annotation(iter((1,)))
+
+
+def test_unpacking_assign_too_many_values(dummymodule):
+    source = iter((1, 2, 3, 4))
+    with pytest.raises(ValueError, match="too many values to unpack"):
+        dummymodule.unpacking_assign_reusable(source)
+
+    assert next(source) == 4
+
+
+def test_unpacking_assign_chained_star(dummymodule):
+    source = iter((1, 2, 3))
+    output = [None]
+    assert dummymodule.unpacking_assign_chained_star(source, output) == (1, [2, 3])
+    assert output[0] is source
+
+
+def test_unpacking_assign_chained_mutation(dummymodule):
+    class SortOnStore:
+        def __setitem__(self, key, value):
+            value.sort()
+
+    result = dummymodule.unpacking_assign_chained_star([3, 1, 2], SortOnStore())
+    assert result == (1, [2, 3])
+
+
+def test_unpacking_assign_chained_view(dummymodule):
+    row = {"first": 1, "second": 2}
+    with pytest.raises(ValueError, match="too many values to unpack"):
+        dummymodule.unpacking_assign_chained_view(row)
+
+    assert "all" in row
+
+
+def test_unpacking_assign_chained_suppressed(dummymodule):
+    source = iter(("bad", 2))
+    with suppress_type_checks():
+        assert dummymodule.unpacking_assign_reusable(source) == ("bad", 2, source)
