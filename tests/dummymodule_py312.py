@@ -13,6 +13,9 @@ type Boxed[T] = list[T]
 type Recursive[T] = list[Recursive[T]]
 type Identity[T] = T
 type Growing[T] = Growing[list[T]]
+type MutualA[T] = MutualB[list[T]]
+type MutualB[T] = MutualA[list[T]]
+type WrappedGrowing[T] = Annotated[WrappedGrowing[list[T]], "tag"]
 
 
 @typechecked

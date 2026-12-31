@@ -1800,6 +1800,24 @@ def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
     return tuple(freeze(arg) for arg in args)
 
 
+def _has_fixed_alias_cycle(alias: Any) -> bool:
+    """Follow alias definitions only while their outer target is fixed."""
+    seen: set[int] = set()
+    while type(alias) in type_alias_types:
+        if id(alias) in seen:
+            return True
+
+        seen.add(id(alias))
+        target = alias.__value__
+        while get_origin(target) is Annotated:
+            target = get_args(target)[0]
+
+        origin = get_origin(target)
+        alias = target if origin is None else origin
+
+    return False
+
+
 def _expand_parametrized_aliases(
     annotation: Any, seen_aliases: set[tuple[int, tuple[Any, ...]]]
 ) -> Any:
@@ -1816,7 +1834,7 @@ def _expand_parametrized_aliases(
         args = get_args(annotation)
         key = (id(origin_type), _hashable_alias_args(args))
         # Growing aliases such as A[T] = A[list[T]] never repeat a key.
-        if key in seen_aliases or get_origin(origin_type.__value__) is origin_type:
+        if key in seen_aliases or _has_fixed_alias_cycle(origin_type):
             return _missing
         seen_aliases.add(key)
         annotation = substitute_type_alias_args(origin_type, args)
