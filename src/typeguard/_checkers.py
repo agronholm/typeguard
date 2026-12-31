@@ -1252,8 +1252,9 @@ def check_io(
         raise TypeCheckError("is not an I/O object")
 
 
-def check_signature_compatible(subject: Any, protocol: type, attrname: str) -> None:  # noqa: C901
-    subject_attr = getattr(subject, attrname)
+def check_signature_compatible(  # noqa: C901
+    subject: Any, protocol: type, attrname: str, subject_attr: Any
+) -> None:
     try:
         subject_sig = inspect.signature(subject_attr)
     except ValueError:
@@ -1285,21 +1286,18 @@ def check_signature_compatible(subject: Any, protocol: type, attrname: str) -> N
 
             break
 
-    # Check if the subject-side method is a class method or static method.
-    # The subject is an instance (or a module) when the callable is stored on it, in
-    # which case it's called as it is, whichever kind of method the protocol has.
+    # Reuse the callable read from the subject. Look up the descriptor
+    # without invoking a property or a dynamic attribute a second time.
     takes_self = isclass(subject)
-    if takes_self:
-        for klass in subject.__mro__:
-            if attrname in klass.__dict__:
-                descriptor = klass.__dict__[attrname]
-                if isinstance(descriptor, staticmethod):
-                    subject_type = "static"
-                elif isinstance(descriptor, classmethod):
-                    subject_type = "class"
-
-                break
-    else:
+    descriptor = inspect.getattr_static(subject, attrname, None)
+    if isinstance(descriptor, staticmethod):
+        subject_type = "static"
+    elif isinstance(descriptor, classmethod):
+        subject_type = "class"
+    elif not takes_self and (
+        not inspect.isroutine(descriptor)
+        or descriptor is not inspect.getattr_static(type(subject), attrname, None)
+    ):
         subject_type = protocol_type
 
     if protocol_type == "instance" and subject_type != "instance":
@@ -1579,19 +1577,8 @@ def _check_protocol(  # noqa: C901
 
             # TODO: implement assignability checks for parameter and return value
             #  annotations
-            if isclass(value):
-                subject = value
-            else:
-                class_attr = inspect.getattr_static(value.__class__, attrname, None)
-                on_instance = (
-                    class_attr is None
-                    or inspect.ismemberdescriptor(class_attr)  # a slot
-                    or attrname in getattr(value, "__dict__", ())
-                )
-                subject = value if on_instance else value.__class__
-
             try:
-                check_signature_compatible(subject, origin_type, attrname)
+                check_signature_compatible(value, origin_type, attrname, subject_member)
             except TypeCheckError as exc:
                 raise TypeCheckError(
                     f"is not compatible with the {origin_type.__qualname__} "

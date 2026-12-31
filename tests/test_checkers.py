@@ -4081,6 +4081,102 @@ class TestProtocol:
         check_type(Sub(), MyProtocol)
         check_type(Sub, type[MyProtocol])
 
+    def test_callable_property(self) -> None:
+        class P(Protocol):
+            def run(self, n: int) -> int:
+                pass
+
+        class Correct:
+            @property
+            def run(self):
+                return lambda n: n
+
+        class Wrong:
+            @property
+            def run(self):
+                return lambda: 1
+
+        check_type(Correct(), P)
+        with pytest.raises(TypeCheckError, match="too few positional"):
+            check_type(Wrong(), P)
+
+    def test_dynamic_method_looked_up_once(self) -> None:
+        class P(Protocol):
+            def run(self, n: int) -> int:
+                pass
+
+        class Proxy:
+            reads = 0
+
+            def __getattr__(self, name):
+                if name != "run":
+                    raise AttributeError(name)
+                self.reads += 1
+                if self.reads > 1:
+                    raise RuntimeError("method looked up twice")
+
+                return lambda n: n
+
+        obj = Proxy()
+        check_type(obj, P)
+        assert obj.reads == 1
+
+    def test_method_with_unavailable_dict(self) -> None:
+        class P(Protocol):
+            def run(self, n: int) -> int:
+                pass
+
+        class Subject:
+            __slots__ = ()
+
+            @property
+            def __dict__(self):
+                raise RuntimeError("no dictionary available")
+
+            def run(self, n):
+                return n
+
+        check_type(Subject(), P)
+
+    def test_dynamic_method_checks_first_result(self) -> None:
+        class P(Protocol):
+            def run(self, n: int) -> int:
+                pass
+
+        class Proxy:
+            reads = 0
+
+            def __getattr__(self, name):
+                if name != "run":
+                    raise AttributeError(name)
+                self.reads += 1
+                if self.reads == 1:
+                    return lambda: 1
+
+                return lambda n: n
+
+        obj = Proxy()
+        with pytest.raises(TypeCheckError, match="too few positional"):
+            check_type(obj, P)
+
+        assert obj.reads == 1
+
+    def test_method_on_slot_proxy(self) -> None:
+        class P(Protocol):
+            def run(self, n: int) -> int:
+                pass
+
+        class Proxy:
+            __slots__ = ()
+
+            def run(self, n: int) -> int:
+                return n
+
+            def __getattr__(self, name):
+                return lambda n: n
+
+        check_type(Proxy(), P)
+
     @pytest.mark.parametrize("kind", ["instance_dict", "slot", "getattr", "module"])
     def test_callable_stored_on_subject(self, kind: str) -> None:
         class MyProtocol(Protocol):
