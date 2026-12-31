@@ -1676,11 +1676,26 @@ def check_paramspec(
 UNRESOLVED_FORWARDREF = object()
 
 
-def _evaluate_string_forwardref(annotation: str, memo: TypeCheckMemo) -> Any:
+def _resolve_generic_argument(arg: Any, origin_type: Any, memo: TypeCheckMemo) -> Any:
+    # Builtin generics retain quoted names as plain strings. Look up names
+    # without evaluating expressions or changing strings passed to check_type().
+    if type(arg) is not str or not arg.isidentifier():
+        return arg
+
     module = memo._defining_module
-    if module is not None and module in sys.modules:
-        return evaluate_forwardref(ForwardRef(annotation, module=module), memo)
-    return evaluate_forwardref(ForwardRef(annotation), memo)
+    if module and module in sys.modules and arg in vars(sys.modules[module]):
+        return vars(sys.modules[module])[arg]
+
+    if arg in memo.locals:
+        return memo.locals[arg]
+
+    if arg in memo.globals:
+        return memo.globals[arg]
+    if arg in vars(builtins):
+        return vars(builtins)[arg]
+
+    # type[...] must never pass a raw string to issubclass().
+    return ForwardRef(arg) if origin_type is type else arg
 
 
 def resolve_forwardref(
@@ -1953,6 +1968,16 @@ def check_type_internal(  # noqa: C901
         for lookup_func in checker_lookup_functions:
             checker = lookup_func(origin_type, args, extras)
             if checker:
+                if (
+                    lookup_func is builtin_checker_lookup
+                    and isinstance(annotation, types.GenericAlias)
+                    and checker is not check_callable
+                    and str in map(type, args)
+                ):
+                    args = tuple(
+                        _resolve_generic_argument(arg, origin_type, memo)
+                        for arg in args
+                    )
                 checker(value, origin_type, args, memo)
                 return
 
@@ -1964,27 +1989,11 @@ def check_type_internal(  # noqa: C901
 
             seen.add(origin_type)
             annotation = origin_type.__value__
+            if type(annotation) is str and annotation == origin_type.__name__:
+                return
+
             extras = ()
             continue
-
-        # Builtin generic types such as list["Tree"] keep quoted arguments as strings.
-        if type(origin_type) is str:
-            try:
-                ref: ForwardRef | None = ForwardRef(origin_type)
-            except (SyntaxError, ValueError):
-                ref = None
-            if ref is not None:
-                if seen is not None and ref in seen:
-                    return
-                try:
-                    annotation = _evaluate_string_forwardref(origin_type, memo)
-                except (NameError, SyntaxError):
-                    pass  # Preserve the warning below for unresolved references.
-                else:
-                    if seen is None:
-                        seen = set()
-                    seen.add(ref)
-                    continue
 
         break
 

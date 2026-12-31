@@ -4678,9 +4678,9 @@ def test_return_checked_value():
 def test_imported_str_forward_ref():
     value = {"foo": 1}
     memo = TypeCheckMemo(globals(), locals())
-    pattern = r"Skipping type check against 'MissingForwardType'"
+    pattern = r"Skipping type check against 'Dict\[str, int\]'"
     with pytest.warns(TypeHintWarning, match=pattern):
-        check_type_internal(value, "MissingForwardType", memo)
+        check_type_internal(value, "Dict[str, int]", memo)
 
 
 class RecursiveTree(TypedDict):
@@ -4727,6 +4727,46 @@ def test_nested_string_forward_reference_fallbacks() -> None:
         check_type([1], list["invalid ("])
 
     check_type(1, ForwardRef("CyclicAlias"))
+
+
+def test_nested_string_scope_and_fallback() -> None:
+    from tests.dummymodule import TypedDictWithNestedForwardRef
+
+    # A caller's local must not shadow a field type in the declaring module.
+    ModuleLocalClass = str
+    with pytest.raises(TypeCheckError, match="ModuleLocalClass"):
+        check_type({"items": ["bad"]}, TypedDictWithNestedForwardRef)
+
+    # After the exception the same memo must use the caller's scope again.
+    memo = TypeCheckMemo(globals(), locals())
+    with pytest.raises(TypeCheckError):
+        check_type_internal({"items": [0]}, TypedDictWithNestedForwardRef, memo)
+
+    check_type_internal(["ok"], list["ModuleLocalClass"], memo)
+    with pytest.raises(TypeCheckError, match="is not an instance of str"):
+        check_type_internal([0], list["ModuleLocalClass"], memo)
+
+    with pytest.raises(TypeCheckError, match="is not an instance of int"):
+        check_type({"key": ["bad"]}, dict["str", list["int"]])
+
+    with pytest.raises(TypeCheckError, match="is not an instance of str"):
+        check_type([{"name": 1, "children": []}], list["RecursiveTree"])
+
+
+@pytest.mark.parametrize("name", ["MissingForwardType", "bad syntax!", "int()"])
+def test_unresolved_nested_string_warning(name: str) -> None:
+    with pytest.warns(TypeHintWarning, match="Skipping type check against"):
+        check_type([1], list[name])
+
+
+def test_nested_string_class_name() -> None:
+    check_type(bool, type["int"])
+    with pytest.raises(TypeCheckError, match="not a subclass of int"):
+        check_type(str, type["int"])
+
+    name = "MissingClass"
+    with pytest.raises(NameError):
+        check_type(int, type[name], forward_ref_policy=ForwardRefPolicy.ERROR)
 
 
 def test_check_against_tuple_success():
