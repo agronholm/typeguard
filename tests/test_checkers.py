@@ -2297,9 +2297,13 @@ class TestNamedTuple:
         )
 
     def test_generic_named_tuple(self):
+        # typing.NamedTuple rejects Generic as a base on Python 3.10, but
+        # typing_extensions.NamedTuple allows it on every supported version
+        from typing_extensions import NamedTuple as GenericNamedTuple
+
         T = TypeVar("T")
 
-        class GenericRecord(NamedTuple, Generic[T]):
+        class GenericRecord(GenericNamedTuple, Generic[T]):
             x: T
             y: list[T]
 
