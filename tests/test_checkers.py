@@ -937,6 +937,47 @@ class TestTypedDictClass:
         with pytest.raises(TypeCheckError, match="not a subclass"):
             check_type(Other, type[Mutable])
 
+    def test_readonly_and_extra_items(self) -> None:
+        from typing_extensions import ReadOnly, TypedDict
+
+        class Numbers(TypedDict, extra_items=int):
+            pass
+
+        class Closed(TypedDict, closed=True):
+            pass
+
+        class Item(TypedDict, total=False):
+            key: ReadOnly[object]
+
+        class RequiredNumber(TypedDict):
+            key: int
+
+        check_type(RequiredNumber, type[Item])
+        check_type(Numbers, type[Item])
+        check_type(Closed, type[Item])
+        with pytest.raises(TypeCheckError, match="not a subclass"):
+            check_type(Numbers, type[Closed])
+
+    def test_local_and_unresolved_keys(self) -> None:
+        from typing_extensions import TypedDict
+
+        class Local:
+            pass
+
+        class Direct(TypedDict):
+            key: Local
+
+        class Deferred(TypedDict):
+            key: "Local"
+
+        class Unresolved(TypedDict):
+            key: "NotDefinedHere"  # noqa: F821
+
+        check_type(Direct, type[Deferred])
+        check_type(Unresolved, type[Unresolved])
+        with pytest.raises(TypeCheckError, match="expected a resolved type annotation"):
+            check_type(Direct, type[Unresolved])
+
     def test_deferred_keys(self) -> None:
         from typing_extensions import Required, TypedDict
 
