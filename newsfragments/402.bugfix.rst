@@ -1,3 +1,0 @@
-Fixed nested class type annotations in methods instrumented by the import hook not
-being resolvable at call time, causing ``NameError`` for nested classes and enums
-(PR by @HanpuLi)

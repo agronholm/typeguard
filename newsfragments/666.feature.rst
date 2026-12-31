@@ -1,3 +1,0 @@
-Added ``NoBool`` metadata for ``Annotated`` to reject booleans in selected
-numeric annotations. Plain ``int``, ``float`` and ``complex`` still accept booleans.
-(PR by @jenam977-dot)

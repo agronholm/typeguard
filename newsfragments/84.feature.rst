@@ -1,0 +1,1 @@
+Added an optional marker for checking callable parameter and return annotations.

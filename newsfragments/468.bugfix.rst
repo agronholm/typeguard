@@ -1,4 +1,0 @@
-Sped up method instrumentation by skipping unrelated methods and nested classes
-while keeping ``try/finally`` blocks valid (PR by @aaronlippold).
-Also avoided repeatedly parsing simple identifiers in string constants when
-collecting names for instrumentation.

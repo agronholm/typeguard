@@ -1,2 +1,0 @@
-Fixed checks of ``type[Annotated[...]]`` by unwrapping annotations and aliases,
-including cyclic aliases
