@@ -16,6 +16,10 @@ type Growing[T] = Growing[list[T]]
 type MutualA[T] = MutualB[list[T]]
 type MutualB[T] = MutualA[list[T]]
 type WrappedGrowing[T] = Annotated[WrappedGrowing[list[T]], "tag"]
+type RecursiveChoice[T] = RecursiveChoice[T] | T
+type FiniteChoice[T] = T | str
+type GrowingChoice[T] = T | GrowingChoice[list[T]]
+type GrowingIndirect[T] = Identity[GrowingIndirect[list[T]]]
 
 
 @typechecked

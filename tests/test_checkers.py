@@ -1225,6 +1225,16 @@ class TestTypedDict:
 
         check_type({"x": 6, "y": 7, "z": "foo"}, DummyDict)
 
+    @pytest.mark.parametrize("key", [1, b"y"])
+    def test_extra_items_non_string_key(self, key):
+        from typing_extensions import TypedDict
+
+        class DummyDict(TypedDict, extra_items=int):
+            x: int
+
+        with pytest.raises(TypeCheckError, match="is not an instance of str"):
+            check_type({"x": 6, "y": 7, key: 8}, DummyDict)
+
     @pytest.mark.parametrize(
         "extra_type",
         [
@@ -2514,6 +2524,15 @@ class TestTypeAliasType:
         with pytest.raises(TypeCheckError, match="is not a subclass of int"):
             check_type(str, type[Identity[Identity[int]]])
 
+    def test_nested_annotated_class_alias(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        alias = Identity[Annotated[Identity[Annotated[int, "inner"]], "outer"]]
+        check_type(bool, type[alias])
+        with pytest.raises(TypeCheckError):
+            check_type(str, type[alias])
+        with pytest.raises(TypeCheckError):
+            check_type("bad", alias)
+
     def test_none_alias_argument(self):
         Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
         check_type(None, Identity[None])
@@ -2649,6 +2668,53 @@ class TestType:
 
     def test_annotated_union(self):
         check_type(int, type[Annotated[Union[int, str], "meta"]])
+
+    def test_annotated_forward_ref(self):
+        annotation = type[Annotated["Parent", "meta"]]
+        check_type(Child, annotation)
+        with pytest.raises(TypeCheckError, match="is not a subclass of"):
+            check_type(int, annotation)
+
+    @pytest.mark.parametrize(
+        "policy, contextmanager",
+        [
+            pytest.param(ForwardRefPolicy.ERROR, pytest.raises(NameError), id="error"),
+            pytest.param(
+                ForwardRefPolicy.WARN, pytest.warns(TypeHintWarning), id="warn"
+            ),
+            pytest.param(ForwardRefPolicy.IGNORE, nullcontext(), id="ignore"),
+        ],
+    )
+    def test_forward_ref_policy(self, policy, contextmanager):
+        with contextmanager:
+            check_type(int, Type[ForwardRef("MissingClass")], forward_ref_policy=policy)
+
+    def test_cyclic_forward_ref(self):
+        Cyclic = Annotated["Cyclic", "meta"]
+        check_type(int, type[Cyclic])
+
+    @pytest.mark.parametrize("recursive_first", [True, False])
+    def test_recursive_union_forward_ref(self, recursive_first):
+        ref = Annotated["Recursive", "meta"]
+        members = Union[ref, Parent] if recursive_first else Union[Parent, ref]
+        Recursive = TypeAliasType("Recursive", members)
+        check_type(Child, type[Recursive])
+        with pytest.raises(TypeCheckError, match="is not a subclass of"):
+            check_type(int, type[Recursive])
+
+    def test_indirect_recursive_union(self):
+        Left = TypeAliasType("Left", Union[Annotated["Right", "meta"], Parent])
+        Right = TypeAliasType("Right", Union[Left, bytes])
+        check_type(bytes, type[Right])
+        check_type(Child, type[Left])
+        with pytest.raises(TypeCheckError, match="is not a subclass of"):
+            check_type(str, type[Left])
+
+    def test_recursive_union_without_alias(self):
+        Recursive = Union[ForwardRef("Recursive"), Parent]
+        check_type(Child, type[Recursive])
+        with pytest.raises(TypeCheckError, match="is not a subclass of"):
+            check_type(int, type[Recursive])
 
     @pytest.mark.parametrize(
         "annotation",
@@ -4099,6 +4165,139 @@ class TestProtocol:
 
         check_type(Sub(), MyProtocol)
         check_type(Sub, type[MyProtocol])
+
+    def test_callable_property(self) -> None:
+        class P(Protocol):
+            def run(self, n: int) -> int:
+                pass
+
+        class Correct:
+            @property
+            def run(self):
+                return lambda n: n
+
+        class Wrong:
+            @property
+            def run(self):
+                return lambda: 1
+
+        check_type(Correct(), P)
+        with pytest.raises(TypeCheckError, match="too few positional"):
+            check_type(Wrong(), P)
+
+    def test_dynamic_method_looked_up_once(self) -> None:
+        class P(Protocol):
+            def run(self, n: int) -> int:
+                pass
+
+        class Proxy:
+            reads = 0
+
+            def __getattr__(self, name):
+                if name != "run":
+                    raise AttributeError(name)
+                self.reads += 1
+                if self.reads > 1:
+                    raise RuntimeError("method looked up twice")
+
+                return lambda n: n
+
+        obj = Proxy()
+        check_type(obj, P)
+        assert obj.reads == 1
+
+    def test_method_with_unavailable_dict(self) -> None:
+        class P(Protocol):
+            def run(self, n: int) -> int:
+                pass
+
+        class Subject:
+            __slots__ = ()
+
+            @property
+            def __dict__(self):
+                raise RuntimeError("no dictionary available")
+
+            def run(self, n):
+                return n
+
+        check_type(Subject(), P)
+
+    def test_dynamic_method_checks_first_result(self) -> None:
+        class P(Protocol):
+            def run(self, n: int) -> int:
+                pass
+
+        class Proxy:
+            reads = 0
+
+            def __getattr__(self, name):
+                if name != "run":
+                    raise AttributeError(name)
+                self.reads += 1
+                if self.reads == 1:
+                    return lambda: 1
+
+                return lambda n: n
+
+        obj = Proxy()
+        with pytest.raises(TypeCheckError, match="too few positional"):
+            check_type(obj, P)
+
+        assert obj.reads == 1
+
+    def test_method_on_slot_proxy(self) -> None:
+        class P(Protocol):
+            def run(self, n: int) -> int:
+                pass
+
+        class Proxy:
+            __slots__ = ()
+
+            def run(self, n: int) -> int:
+                return n
+
+            def __getattr__(self, name):
+                return lambda n: n
+
+        check_type(Proxy(), P)
+
+    @pytest.mark.parametrize("kind", ["instance_dict", "slot", "getattr", "module"])
+    def test_callable_stored_on_subject(self, kind: str) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, a: int) -> None:
+                pass
+
+            @staticmethod
+            def static(a: int) -> None:
+                pass
+
+        def make_subject(func):
+            if kind == "slot":
+
+                class Foo:
+                    __slots__ = "meth", "static"
+
+                subject = Foo()
+            elif kind == "getattr":
+
+                class Proxy:
+                    def __getattr__(self, name):
+                        return func
+
+                return Proxy()
+            elif kind == "module":
+                subject = types.ModuleType("mymodule")
+            else:
+                subject = types.SimpleNamespace()
+
+            subject.meth = subject.static = func
+            return subject
+
+        check_type(make_subject(lambda a: None), MyProtocol)
+        pytest.raises(
+            TypeCheckError, check_type, make_subject(lambda: None), MyProtocol
+        ).match("method has too few positional arguments")
 
     @pytest.mark.parametrize("value", [1, 1.5, Decimal("1.5"), Fraction(1, 2)])
     def test_supports_round(self, value) -> None:

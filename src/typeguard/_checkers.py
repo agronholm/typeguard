@@ -547,6 +547,12 @@ def check_typed_dict(  # noqa: C901
 
         argtype = _substitute_type_parameters(argtype, extra_bindings)
         for key in extra_keys:
+            try:
+                check_type_internal(key, str, memo)
+            except TypeCheckError as exc:
+                exc.append_path_element(f"key {key!r}")
+                raise
+
             argvalue = value[key]
             try:
                 check_type_internal(argvalue, argtype, memo)
@@ -944,7 +950,7 @@ def check_uniontype(
     raise TypeCheckError(f"did not match any element in the union:\n{formatted_errors}")
 
 
-def check_class(  # noqa: C901
+def check_class(
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -956,31 +962,44 @@ def check_class(  # noqa: C901
     if not args:
         return
 
-    if isinstance(args[0], ForwardRef):
-        expected_class = evaluate_forwardref(args[0], memo)
-    else:
-        expected_class = args[0]
+    _check_class_member(value, args[0], memo, None)
 
-    # Aliases, Annotated and NewType can wrap each other. None of them is a class
-    # at run time. As in check_type_internal, an alias cycle has no concrete type to
-    # check against.
-    seen_aliases: set[Any] | None = None
+
+def _check_class_member(  # noqa: C901
+    value: Any,
+    expected_class: Any,
+    memo: TypeCheckMemo,
+    ancestors: set[Any] | None,
+) -> None:
+    # Within a single chain, a cycle has no concrete type to check against.
+    # A branch leading back to an enclosing union must instead try its siblings.
+    seen: set[Any] | None = None
     while True:
-        if type(expected_class) in type_alias_types:
-            if seen_aliases is None:
-                seen_aliases = set()
-            elif expected_class in seen_aliases:
+        if type(expected_class) in type_alias_types or isinstance(
+            expected_class, ForwardRef
+        ):
+            if ancestors is not None and expected_class in ancestors:
+                raise TypeCheckError("recursive reference to an enclosing union")
+
+            if seen is None:
+                seen = set()
+            elif expected_class in seen:
                 return
 
-            seen_aliases.add(expected_class)
-            expected_class = expected_class.__value__
+            seen.add(expected_class)
+            if isinstance(expected_class, ForwardRef):
+                expected_class = resolve_forwardref(expected_class, memo)
+                if expected_class is UNRESOLVED_FORWARDREF:
+                    return
+            else:
+                expected_class = expected_class.__value__
         elif (origin := get_origin(expected_class)) is Annotated:
             expected_class = get_args(expected_class)[0]
         elif type(origin) in type_alias_types and get_args(expected_class):
-            if seen_aliases is None:
-                seen_aliases = set()
+            if seen is None:
+                seen = set()
 
-            expected_class = _expand_parametrized_aliases(expected_class, seen_aliases)
+            expected_class = _expand_parametrized_aliases(expected_class, seen)
             if expected_class is _missing:
                 return
         elif expected_class.__class__ is NewType:
@@ -1002,6 +1021,12 @@ def check_class(  # noqa: C901
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
     elif get_origin(expected_class) in (Union, UnionType):
+        if seen:
+            if ancestors and not ancestors.isdisjoint(seen):
+                raise TypeCheckError("recursive reference to an enclosing union")
+
+            ancestors = ancestors | seen if ancestors else seen
+
         errors: dict[str, TypeCheckError] = {}
         try:
             for arg in get_args(expected_class):
@@ -1009,7 +1034,7 @@ def check_class(  # noqa: C901
                     return
 
                 try:
-                    check_class(value, type, (arg,), memo)
+                    _check_class_member(value, arg, memo, ancestors)
                     return
                 except TypeCheckError as exc:
                     errors[get_type_name(arg)] = exc
@@ -1259,8 +1284,9 @@ def check_io(
         raise TypeCheckError("is not an I/O object")
 
 
-def check_signature_compatible(subject: type, protocol: type, attrname: str) -> None:  # noqa: C901
-    subject_attr = getattr(subject, attrname)
+def check_signature_compatible(  # noqa: C901
+    subject: Any, protocol: type, attrname: str, subject_attr: Any
+) -> None:
     try:
         subject_sig = inspect.signature(subject_attr)
     except ValueError:
@@ -1292,16 +1318,19 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
 
             break
 
-    # Check if the subject-side method is a class method or static method
-    for klass in subject.__mro__:
-        if attrname in klass.__dict__:
-            descriptor = klass.__dict__[attrname]
-            if isinstance(descriptor, staticmethod):
-                subject_type = "static"
-            elif isinstance(descriptor, classmethod):
-                subject_type = "class"
-
-            break
+    # Reuse the callable read from the subject. Look up the descriptor
+    # without invoking a property or a dynamic attribute a second time.
+    takes_self = isclass(subject)
+    descriptor = inspect.getattr_static(subject, attrname, None)
+    if isinstance(descriptor, staticmethod):
+        subject_type = "static"
+    elif isinstance(descriptor, classmethod):
+        subject_type = "class"
+    elif not takes_self and (
+        not inspect.isroutine(descriptor)
+        or descriptor is not inspect.getattr_static(type(subject), attrname, None)
+    ):
+        subject_type = protocol_type
 
     if protocol_type == "instance" and subject_type != "instance":
         raise TypeCheckError(
@@ -1352,7 +1381,7 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
     # Remove the "self" parameters from instance methods before matching arguments.
     if protocol_type == "instance" and protocol_args:
         protocol_args.pop(0)
-    if subject_type == "instance" and subject_args:
+    if takes_self and subject_type == "instance" and subject_args:
         subject_args.pop(0)
 
     protocol_kwonlyargs = {
@@ -1580,9 +1609,8 @@ def _check_protocol(  # noqa: C901
 
             # TODO: implement assignability checks for parameter and return value
             #  annotations
-            subject = value if isclass(value) else value.__class__
             try:
-                check_signature_compatible(subject, origin_type, attrname)
+                check_signature_compatible(value, origin_type, attrname, subject_member)
             except TypeCheckError as exc:
                 raise TypeCheckError(
                     f"is not compatible with the {origin_type.__qualname__} "
@@ -1791,6 +1819,20 @@ def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
             return tuple(freeze(part) for part in item)
         if isinstance(item, tuple):
             return tuple(freeze(part) for part in item)
+
+        # Concrete containers end alias expansion. Their inner arguments can
+        # grow indefinitely along a recursive branch (A[T] = T | A[list[T]]).
+        # Keep nested aliases distinct so Identity[Identity[int]] still works.
+        origin = get_origin(item)
+        if origin is Annotated:
+            return freeze(get_args(item)[0])
+        if (
+            isclass(origin)
+            and origin not in (Union, UnionType)
+            and not is_typeddict(origin)
+        ):
+            return origin
+
         try:
             hash(item)
         except TypeError:
