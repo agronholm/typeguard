@@ -69,11 +69,13 @@ from unittest.mock import create_autospec
 
 import pytest
 from typing_extensions import (
+    Generic,
     LiteralString,
     Never,
     ReadOnly,
     Self,
     TypeAliasType,
+    TypedDict,
     TypeVarTuple,
     Unpack,
 )
@@ -1421,6 +1423,50 @@ class TestTypedDict:
         ):
             check_type({"x": 6, "y": -5}, DummyDict)
 
+    def test_generic_typed_dict(self):
+        T = TypeVar("T")
+
+        class GenericDict(TypedDict, Generic[T]):
+            x: T
+            y: list[T]
+
+        check_type({"x": 1, "y": [2]}, GenericDict[int])
+        with pytest.raises(
+            TypeCheckError, match="value of key 'x' of dict is not an instance of int"
+        ):
+            check_type({"x": "a", "y": [2]}, GenericDict[int])
+
+        with pytest.raises(
+            TypeCheckError,
+            match="item 0 of value of key 'y' of dict is not an instance of int",
+        ):
+            check_type({"x": 1, "y": ["a"]}, GenericDict[int])
+
+    def test_generic_typed_dict_subclass(self):
+        T = TypeVar("T")
+        U = TypeVar("U")
+
+        class GenericDict(TypedDict, Generic[T]):
+            x: T
+
+        class Specialized(GenericDict[int]):
+            pass
+
+        class Respecialized(GenericDict[U], Generic[U]):
+            pass
+
+        check_type({"x": 1}, Specialized)
+        with pytest.raises(
+            TypeCheckError, match="value of key 'x' of dict is not an instance of int"
+        ):
+            check_type({"x": "a"}, Specialized)
+
+        check_type({"x": 1}, Respecialized[int])
+        with pytest.raises(
+            TypeCheckError, match="value of key 'x' of dict is not an instance of int"
+        ):
+            check_type({"x": "a"}, Respecialized[int])
+
 
 class TestCollectionCheckStrategy:
     @pytest.mark.parametrize(
@@ -2249,6 +2295,40 @@ class TestNamedTuple:
         pytest.raises(TypeCheckError, check_type, Employee(2, 1), Employee).match(
             r"Employee is not an instance of str"
         )
+
+    def test_generic_named_tuple(self):
+        # typing.NamedTuple rejects Generic as a base on Python 3.10, but
+        # typing_extensions.NamedTuple allows it on every supported version
+        from typing_extensions import NamedTuple as GenericNamedTuple
+
+        T = TypeVar("T")
+
+        class GenericRecord(GenericNamedTuple, Generic[T]):
+            x: T
+            y: list[T]
+
+        class Specialized(GenericRecord[int]):
+            pass
+
+        check_type(GenericRecord(1, [2]), GenericRecord[int])
+        with pytest.raises(
+            TypeCheckError,
+            match="attribute 'x' of .*GenericRecord is not an instance of int",
+        ):
+            check_type(GenericRecord("a", [2]), GenericRecord[int])
+
+        with pytest.raises(
+            TypeCheckError,
+            match="item 0 of attribute 'y' of .*GenericRecord is not an instance of int",
+        ):
+            check_type(GenericRecord(1, ["a"]), GenericRecord[int])
+
+        check_type(Specialized(1, [2]), Specialized)
+        with pytest.raises(
+            TypeCheckError,
+            match="attribute 'x' of .*Specialized is not an instance of int",
+        ):
+            check_type(Specialized("a", [2]), Specialized)
 
 
 class TestUnion:
