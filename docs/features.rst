@@ -16,7 +16,9 @@ The following type checks are implemented in Typeguard:
   including previously annotated names bound by ``for``, ``async for``,
   ``with ... as`` and ``async with ... as``. These are checked right after Python
   binds the target -- before the loop body runs, or before the next context
-  manager in the same ``with`` statement is entered.
+  manager in the same ``with`` statement is entered. In a chained assignment such
+  as ``x, y = z = source``, ``z`` keeps the original object even when ``source`` is
+  an iterator consumed by unpacking.
 
 What does Typeguard NOT check?
 ------------------------------
