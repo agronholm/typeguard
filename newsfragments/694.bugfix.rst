@@ -1,0 +1,3 @@
+Added item checks for collections annotated as ``Iterable[<type>]``, such as
+lists, dictionaries and ranges. Iterators, generators and other iterables
+outside ``Collection`` are left untouched to avoid consuming shared streams.

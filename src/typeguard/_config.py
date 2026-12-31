@@ -40,6 +40,7 @@ class CollectionCheckStrategy(Enum):
     * ``defaultdict``
     * ``Deque``
     * ``Dict``
+    * ``Iterable`` (sample collections only and skip iterators)
     * ``ItemsView``
     * ``KeysView``
     * ``List``

@@ -53,6 +53,9 @@ from typing import (
     Union,
     ValuesView,
 )
+from typing import (
+    Iterable as TypingIterable,
+)
 from unittest.mock import Mock
 from weakref import WeakKeyDictionary
 
@@ -726,6 +729,23 @@ def check_collection(
             except TypeCheckError as exc:
                 exc.append_path_element(f"item {i}")
                 raise
+
+
+def check_iterable(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.abc.Iterable):
+        raise TypeCheckError("is not an iterable")
+
+    # Even a fresh iterator can be backed by a shared stream. Only sample
+    # collections, and never advance an iterator supplied by the caller.
+    if isinstance(value, collections.abc.Collection) and not isinstance(
+        value, collections.abc.Iterator
+    ):
+        check_collection(value, origin_type, args, memo)
 
 
 def check_set(  # noqa: C901
@@ -2028,6 +2048,8 @@ origin_type_checkers: dict[
     collections.abc.Sequence: check_sequence,
     Collection: check_collection,
     collections.abc.Collection: check_collection,
+    TypingIterable: check_iterable,
+    collections.abc.Iterable: check_iterable,
     Reversible: check_collection,
     collections.abc.Reversible: check_collection,
     collections.abc.Set: check_set,
