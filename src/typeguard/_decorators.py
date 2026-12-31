@@ -6,7 +6,8 @@ import inspect
 import linecache
 import os
 import sys
-from collections.abc import Sequence
+import typing
+from collections.abc import Mapping, Sequence
 from functools import cached_property, partial, partialmethod, wraps
 from inspect import (
     Parameter,
@@ -236,6 +237,31 @@ def try_wrap_test(f: FunctionType) -> FunctionType | None:
     return None
 
 
+def _type_parameters(
+    f: T_CallableOrType, owner: type | None, namespace: Mapping[str, Any]
+) -> dict[str, Any]:
+    # A method decorated inside a class body has no owner yet. Only use that
+    # class namespace, never an unrelated local named __type_params__.
+    parameters: dict[str, Any] = {}
+    if sys.version_info >= (3, 12):
+        if owner is not None:
+            class_params = owner.__type_params__
+        elif namespace.get("__qualname__") == f.__qualname__.rpartition(".")[0]:
+            class_params = namespace.get("__type_params__", ())
+        else:
+            class_params = ()
+
+        # A method can shadow a type parameter of its enclosing class.
+        kinds = (TypeVar, typing.ParamSpec, typing.TypeVarTuple)
+        for group in (class_params, f.__type_params__):
+            if isinstance(group, tuple):
+                for param in group:
+                    if isinstance(param, kinds):
+                        parameters[param.__name__] = param
+
+    return parameters
+
+
 def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionType | str:  # noqa: C901
     if not getattr(f, "__code__", None):
         return "no code associated"
@@ -296,17 +322,7 @@ def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionTyp
         frame = cast(FrameType, frame.f_back)
         frame_locals = cast(FrameType, frame.f_back).f_locals
 
-        # PEP 695 type parameters live in a scope that has already been left, so they
-        # can't be found in the caller's locals. While a method is being decorated in
-        # the class body, those of the class are only available in that namespace.
-        type_params = {
-            param.__name__: param
-            for param in (
-                *frame_locals.get("__type_params__", ()),
-                *getattr(owner, "__type_params__", ()),
-                *getattr(f, "__type_params__", ()),
-            )
-        }
+        type_params = _type_parameters(f, owner, frame_locals)
         cells: list[CellType] = []
         for key in new_code.co_freevars:
             if key == "__class__" and owner is not None:
