@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import builtins
+import collections
+import contextlib
 import functools
 import inspect
+import types
 import typing
 from collections import abc
 from types import UnionType
@@ -99,6 +102,11 @@ def _variance(origin: type, count: int) -> tuple[int, ...]:
         abc.AsyncIterator,
         abc.Awaitable,
         abc.Reversible,
+        abc.KeysView,
+        abc.ValuesView,
+        abc.ItemsView,
+        contextlib.AbstractContextManager,
+        contextlib.AbstractAsyncContextManager,
         frozenset,
         type,
     ):
@@ -199,7 +207,15 @@ class _TypeComparison:
         if src is tuple:
             return self._tuple_args(args, (expected[0], Ellipsis))
 
-        if issubclass(src, abc.Mapping) and not issubclass(dest, abc.Mapping):
+        if src is collections.Counter and len(args) == 1 and len(expected) == 2:
+            # Counter[T] is a mapping of T to int, so it carries the value
+            # type implicitly when compared against a two-argument mapping.
+            args = (args[0], int)
+        elif src is abc.ItemsView and len(args) == 2 and len(expected) == 1:
+            # ItemsView[K, V] iterates over (K, V) pairs when compared
+            # against a one-argument collection of items.
+            args = (types.GenericAlias(tuple, args),)
+        elif issubclass(src, abc.Mapping) and not issubclass(dest, abc.Mapping):
             args = args[:1]
         elif src is abc.Coroutine and dest is abc.Awaitable:
             args = args[-1:]

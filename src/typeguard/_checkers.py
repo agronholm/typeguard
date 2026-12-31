@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import builtins
 import collections.abc
 import inspect
@@ -20,7 +21,7 @@ from inspect import Parameter, isclass
 from io import BufferedIOBase, IOBase, RawIOBase, TextIOBase
 from itertools import zip_longest
 from tempfile import SpooledTemporaryFile
-from textwrap import indent
+from textwrap import dedent, indent
 from types import UnionType
 from typing import (
     IO,
@@ -53,6 +54,7 @@ from typing import (
     ValuesView,
 )
 from unittest.mock import Mock
+from weakref import WeakKeyDictionary
 
 import typing_extensions
 
@@ -383,6 +385,112 @@ def check_mapping(  # noqa: C901
                     raise
 
 
+_typed_dict_base_names: WeakKeyDictionary[type, tuple[str, ...]] = WeakKeyDictionary()
+
+
+def _erased_typed_dict_bases(cls: type, memo: TypeCheckMemo) -> tuple[type, ...]:
+    """Recover plain base names lost by typing.TypedDict on Python 3.11."""
+    if cls not in _typed_dict_base_names:
+        # Do not evaluate base expressions or keep local classes alive. Only the
+        # names are stable across checks, not the contents of the caller's locals.
+        try:
+            body = ast.parse(dedent(inspect.getsource(cls))).body
+        except (OSError, SyntaxError, TypeError):
+            return ()
+
+        if (
+            not body
+            or not isinstance(node := body[0], ast.ClassDef)
+            or node.name != cls.__name__
+        ):
+            return ()
+
+        _typed_dict_base_names[cls] = tuple(
+            base.id for base in node.bases if isinstance(base, ast.Name)
+        )
+
+    namespace = getattr(sys.modules.get(cls.__module__), "__dict__", {})
+    if "<locals>" in cls.__qualname__ and memo.locals.get(cls.__name__) is cls:
+        namespace = collections.ChainMap(memo.locals, namespace)
+
+    return tuple(
+        base
+        for name in _typed_dict_base_names[cls]
+        if isinstance(base := namespace.get(name), type)
+        and is_typeddict(base)
+        and base.__name__ == name
+        and all(
+            cls.__annotations__.get(key) is hint
+            for key, hint in base.__annotations__.items()
+        )
+    )
+
+
+def _substitute_type_parameters(hint: Any, bindings: dict[Any, Any]) -> Any:
+    if not bindings:
+        return hint
+    if isinstance(hint, TypeVar):
+        return bindings.get(hint, hint)
+
+    params = getattr(hint, "__parameters__", ()) or ()
+    if get_origin(hint) is None or not any(p in bindings for p in params):
+        return hint
+
+    # Subscribe the type with its own parameter order. Rebuilding the origin
+    # directly loses wrappers such as ReadOnly and some Annotated metadata.
+    if not any(isinstance(p, typing_extensions.TypeVarTuple) for p in params):
+        args = tuple(bindings.get(p, p) for p in params)
+        try:
+            return hint[args]
+        except (TypeError, KeyError):
+            pass
+
+    substituted = _apply_alias_substitution(hint, bindings)
+    return hint if substituted is _UNSUBSTITUTED else substituted
+
+
+def _generic_field_bindings(
+    cls: type,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+    parents: tuple[type, ...] = (),
+) -> tuple[dict[str, dict[Any, Any]], dict[Any, Any]]:
+    """Bind each field in the scope of its declaring class."""
+    params = getattr(cls, "__parameters__", None)
+    if params is None:
+        return {}, {}
+
+    local = _bind_type_alias_params(params, args) if params and args else None
+    if local is None:
+        local = dict(zip(params, args))
+    fields: dict[str, dict[Any, Any]] = {}
+    bases = vars(cls).get("__orig_bases__")
+    if bases is None:
+        bases = cls.__bases__
+        if typing.Generic in bases and is_typeddict(cls):
+            bases = _erased_typed_dict_bases(cls, memo)
+
+    for base in bases:
+        origin = get_origin(base) or base
+        if (
+            not isinstance(origin, type)
+            or origin in parents
+            or not (is_typeddict(origin) or hasattr(origin, "_fields"))
+        ):
+            continue
+
+        base_args = tuple(
+            _substitute_type_parameters(arg, local) for arg in get_args(base)
+        )
+        inherited, _ = _generic_field_bindings(origin, base_args, memo, (*parents, cls))
+        fields.update(inherited)
+
+    # TypedDict already includes inherited fields in __annotations__.
+    for name in getattr(cls, "__annotations__", {}):
+        fields.setdefault(name, local)
+    return fields, local
+
+
 def check_typed_dict(  # noqa: C901
     value: Any,
     origin_type: Any,
@@ -394,6 +502,7 @@ def check_typed_dict(  # noqa: C901
 
     declared_keys = frozenset(origin_type.__annotations__)
     required_keys = set(origin_type.__required_keys__)
+    field_bindings, extra_bindings = _generic_field_bindings(origin_type, args, memo)
     existing_keys = set(value)
     if extra_keys := existing_keys - declared_keys:
         if (
@@ -436,6 +545,7 @@ def check_typed_dict(  # noqa: C901
         ):
             argtype = Annotated[(argtype, *extra_metadata)]
 
+        argtype = _substitute_type_parameters(argtype, extra_bindings)
         for key in extra_keys:
             argvalue = value[key]
             try:
@@ -477,7 +587,9 @@ def check_typed_dict(  # noqa: C901
         if metadata and annotation is not Any and annotation is not SubclassableAny:
             annotation = Annotated[(annotation, *metadata)]
 
-        type_hints[key] = annotation
+        type_hints[key] = _substitute_type_parameters(
+            annotation, field_bindings.get(key, {})
+        )
 
     if missing_keys := required_keys - existing_keys:
         keys_formatted = ", ".join(f'"{key}"' for key in sorted(missing_keys, key=repr))
@@ -691,7 +803,15 @@ def check_tuple(  # noqa: C901
                 for name, annotation in getattr(base, "__annotations__", {}).items()
                 if name in field_names
             }
+        field_bindings, _ = _generic_field_bindings(origin_type, args, memo)
         for name, field_type in field_types.items():
+            bindings = field_bindings.get(name, {})
+            if bindings and isinstance(field_type, ForwardRef):
+                field_type = resolve_forwardref(field_type, memo)
+                if field_type is UNRESOLVED_FORWARDREF:
+                    continue
+
+            field_type = _substitute_type_parameters(field_type, bindings)
             try:
                 check_type_internal(getattr(value, name), field_type, memo)
             except TypeCheckError as exc:
@@ -1146,7 +1266,18 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
     except ValueError:
         return  # this can happen with builtins where the signature cannot be retrieved
 
-    protocol_sig = inspect.signature(getattr(protocol, attrname))
+    protocol_attr = getattr(protocol, attrname)
+    protocol_sig = inspect.signature(protocol_attr)
+    if protocol_attr is typing.SupportsRound.__round__:
+        # round() passes "ndigits" by position, and float.__round__() accepts it only
+        # that way, but the typing module doesn't declare it as positional-only.
+        protocol_sig = protocol_sig.replace(
+            parameters=[
+                param.replace(kind=Parameter.POSITIONAL_ONLY)
+                for param in protocol_sig.parameters.values()
+            ]
+        )
+
     protocol_type: typing.Literal["instance", "class", "static"] = "instance"
     subject_type: typing.Literal["instance", "class", "static"] = "instance"
 

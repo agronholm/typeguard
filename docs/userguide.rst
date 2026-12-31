@@ -245,11 +245,14 @@ classes, in which case all the contained methods are instrumented::
 
     @typechecked
     class SomeClass:
-        # All type annotated methods (including static and class methods and properties)
-        # are type checked.
-        # Does not apply to inner classes!
-        def method(x: int) -> int:
+        # Type checking also applies to static methods, class methods and
+        # properties, but does not extend to inner classes.
+        def method(self, x: int) -> int:
             ...
+
+The class decorator also checks methods defined with :func:`functools.cached_property`
+and :class:`functools.partialmethod`. It leaves subclasses of these two descriptors
+unchanged to preserve their custom initialization and state.
 
 The decorator instruments functions by fetching the source code, parsing it to an
 abstract syntax tree using :func:`ast.parse`, modifying it to add type checking, and
@@ -357,9 +360,10 @@ on individual methods::
     IntBox(1)    # Accepted
     IntBox("x")  # Raises TypeCheckError
 
-The option is off by default. It uses concrete types in the bases of the
-actual subclass. Instantiating ``Box[int]`` directly does not make the type
-argument available during initialization. Unresolved or conflicting bindings
+The option is off by default. If you're using the pytest plugin, you can pass
+the ``--typeguard-check-generic-bases`` flag to enable it for instrumented
+packages. It uses concrete types in the bases of the actual subclass.
+Instantiating ``Box[int]`` directly does not make the type argument available during initialization. Unresolved or conflicting bindings
 retain the ordinary bound and constraint checks.
 
 
