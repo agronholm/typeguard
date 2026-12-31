@@ -22,7 +22,7 @@ from io import BufferedIOBase, IOBase, RawIOBase, TextIOBase
 from itertools import zip_longest
 from tempfile import SpooledTemporaryFile
 from textwrap import dedent, indent
-from types import UnionType
+from types import MethodWrapperType, UnionType
 from typing import (
     IO,
     AbstractSet,
@@ -1121,7 +1121,7 @@ def _check_class_member(  # noqa: C901
     elif expected_class is typing_extensions.Self:
         check_self(value, get_origin(expected_class), get_args(expected_class), memo)
     elif getattr(expected_class, "_is_protocol", False):
-        check_protocol(value, expected_class, (), memo)
+        check_protocol(value, expected_class, (), memo, subclass_check=True)
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
     elif get_origin(expected_class) in (Union, UnionType):
@@ -1417,13 +1417,19 @@ def check_io(
 def check_signature_compatible(  # noqa: C901
     subject: Any, protocol: type, attrname: str, subject_attr: Any
 ) -> None:
+    # Only the parameter kinds, names and defaults matter here. On Python
+    # 3.14+ avoid evaluating deferred annotations on either callable.
+    fmt = typing_extensions.Format.STRING
+    opts: dict[str, Any] = (
+        {"annotation_format": fmt} if sys.version_info >= (3, 14) else {}
+    )
     try:
-        subject_sig = inspect.signature(subject_attr)
-    except ValueError:
-        return  # this can happen with builtins where the signature cannot be retrieved
+        subject_sig = inspect.signature(subject_attr, **opts)
+    except (TypeError, ValueError):
+        return  # Some builtins have no inspectable signature.
 
     protocol_attr = getattr(protocol, attrname)
-    protocol_sig = inspect.signature(protocol_attr)
+    protocol_sig = inspect.signature(protocol_attr, **opts)
     if protocol_attr is typing.SupportsRound.__round__:
         # round() passes "ndigits" by position, and float.__round__() accepts it only
         # that way, but the typing module doesn't declare it as positional-only.
@@ -1448,11 +1454,19 @@ def check_signature_compatible(  # noqa: C901
 
             break
 
-    # Reuse the callable read from the subject. Look up the descriptor
-    # without invoking a property or a dynamic attribute a second time.
-    takes_self = isclass(subject)
+    # Do not invoke a property or dynamic attribute a second time.
     descriptor = inspect.getattr_static(subject, attrname, None)
-    if isinstance(descriptor, staticmethod):
+    takes_self = isclass(subject)
+    if attrname == "__call__":
+        # The constructor signature is already bound. For type[Callback],
+        # only an unbound instance method still needs its receiver removed.
+        takes_self = (
+            takes_self
+            and subject_attr is not subject
+            and not isinstance(descriptor, (staticmethod, classmethod))
+        )
+        subject_type = protocol_type
+    elif isinstance(descriptor, staticmethod):
         subject_type = "static"
     elif isinstance(descriptor, classmethod):
         subject_type = "class"
@@ -1637,7 +1651,7 @@ def check_signature_compatible(  # noqa: C901
 class _ProtocolCheckMemo(TypeCheckMemo):
     __slots__ = ("active_checks",)
 
-    active_checks: set[tuple[int, int]]
+    active_checks: set[tuple[int, int, bool]]
 
 
 def check_protocol(
@@ -1645,8 +1659,10 @@ def check_protocol(
     origin_type: Any,
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
+    *,
+    subclass_check: bool = False,
 ) -> None:
-    pair = (id(value), id(origin_type))
+    pair = (id(value), id(origin_type), subclass_check)
     active_checks = (
         memo.active_checks if isinstance(memo, _ProtocolCheckMemo) else set()
     )
@@ -1664,9 +1680,27 @@ def check_protocol(
     memo.active_checks = active_checks
     active_checks.add(pair)
     try:
-        _check_protocol(value, origin_type, args, memo)
+        _check_protocol(value, origin_type, args, memo, subclass_check)
     finally:
         active_checks.remove(pair)
+
+
+def _protocol_callback(value: Any, subclass_check: bool) -> Any:
+    if subclass_check:
+        # A metaclass constructor does not make instances callable.
+        if not any("__call__" in cls.__dict__ for cls in value.__mro__):
+            raise AttributeError("__call__")
+
+        return value.__call__
+
+    # Classes are called through their metaclass. A __call__ set on an
+    # individual instance cannot make a non-callable object callable.
+    if isclass(value) or inspect.isroutine(value) or not callable(value):
+        return value
+
+    # For partials and builtins, the slot wrapper accepts arbitrary arguments.
+    method = value.__call__
+    return value if isinstance(method, MethodWrapperType) else method
 
 
 def _check_protocol(  # noqa: C901
@@ -1674,6 +1708,7 @@ def _check_protocol(  # noqa: C901
     origin_type: Any,
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
+    subclass_check: bool,
 ) -> None:
     origin_annotations = typing.get_type_hints(origin_type)
     checking_class = isclass(value)
@@ -1716,7 +1751,10 @@ def _check_protocol(  # noqa: C901
                 ) from None
         elif callable(getattr(origin_type, attrname)):
             try:
-                subject_member = getattr(value, attrname)
+                if attrname == "__call__":
+                    subject_member = _protocol_callback(value, subclass_check)
+                else:
+                    subject_member = getattr(value, attrname)
             except AttributeError:
                 raise TypeCheckError(
                     f"is not compatible with the {origin_type.__qualname__} "

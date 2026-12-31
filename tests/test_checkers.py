@@ -3205,6 +3205,154 @@ class TestIOClass:
 
 
 class TestProtocol:
+    @pytest.mark.parametrize(
+        "subject",
+        [
+            pytest.param(lambda value: None, id="function"),
+            pytest.param(partial(lambda x, value: None, 1), id="partial"),
+        ],
+    )
+    def test_callback_protocol(self, typing_provider: Any, subject: Any) -> None:
+        class Callback(typing_provider.Protocol):
+            def __call__(self, value: int) -> None:
+                pass
+
+        check_type(subject, Callback)
+
+    @pytest.mark.parametrize(
+        "subject, message",
+        [
+            pytest.param(
+                lambda: None, "has too few positional arguments", id="too_few"
+            ),
+            pytest.param(
+                lambda value, other: None,
+                "has too many mandatory positional arguments",
+                id="too_many",
+            ),
+            pytest.param(
+                partial(lambda value, other, third: None, 1),
+                "has a positional argument \\(other\\) that should be named 'value'",
+                id="partial",
+            ),
+        ],
+    )
+    def test_callback_protocol_fail(
+        self, typing_provider: Any, subject: Any, message: str
+    ) -> None:
+        class Callback(typing_provider.Protocol):
+            def __call__(self, value: int) -> None:
+                pass
+
+        with pytest.raises(TypeCheckError, match=message):
+            check_type(subject, Callback)
+
+    def test_callback_protocol_class(self, typing_provider: Any) -> None:
+        class Factory(typing_provider.Protocol):
+            def __call__(self, value: int) -> object:
+                pass
+
+        class Good:
+            def __init__(self, value: int):
+                pass
+
+        class Bad:
+            def __init__(self, value: int, other: int):
+                pass
+
+        check_type(Good, Factory)
+        with pytest.raises(
+            TypeCheckError, match="has too many mandatory positional arguments"
+        ):
+            check_type(Bad, Factory)
+
+    def test_callback_protocol_builtin(self, typing_provider: Any) -> None:
+        class Callback(typing_provider.Protocol):
+            def __call__(self, value: int, /) -> object:
+                pass
+
+        # PyPy exposes the positional-only parameter of int().
+        check_type(int, Callback)
+        check_type(abs, Callback)
+
+    @pytest.mark.skipif(sys.version_info < (3, 14), reason="deferred annotations")
+    def test_callback_protocol_deferred_annotations(self, typing_provider: Any) -> None:
+        class Callback(typing_provider.Protocol):
+            def __call__(self, value: MissingType) -> None:  # noqa: F821
+                pass
+
+        def correct(value: OtherMissingType) -> None:  # noqa: F821
+            pass
+
+        def incorrect() -> OtherMissingType:  # noqa: F821
+            pass
+
+        check_type(correct, Callback)
+        with pytest.raises(TypeCheckError, match="too few positional"):
+            check_type(incorrect, Callback)
+
+    def test_callback_protocol_descriptor(self, typing_provider: Any) -> None:
+        class Callback(typing_provider.Protocol):
+            def __call__(self, value: int) -> object:
+                pass
+
+        class Handler:
+            @staticmethod
+            def __call__(value: int) -> int:
+                return value
+
+        check_type(Handler, type[Callback])
+        check_type(Handler(), Callback)
+        with pytest.raises(TypeCheckError, match="too few positional"):
+            check_type(Handler, Callback)
+
+    def test_callback_protocol_class_and_instance(self, typing_provider: Any) -> None:
+        class Callback(typing_provider.Protocol):
+            def __call__(self, value: int) -> object:
+                pass
+
+        class Factory:
+            def __init__(self, value: int):
+                pass
+
+            def __call__(self, value: int, other: int) -> None:
+                pass
+
+        class Handler:
+            def __call__(self, value: int) -> None:
+                pass
+
+        class Derived(Handler):
+            pass
+
+        check_type(Factory, Callback)
+        with pytest.raises(TypeCheckError, match="too many mandatory"):
+            check_type(Factory(1), Callback)
+        with pytest.raises(TypeCheckError, match="too many mandatory"):
+            check_type(Factory, type[Callback])
+
+        check_type(Derived(), Callback)
+        check_type(Derived, type[Callback])
+        with pytest.raises(TypeCheckError, match="too few positional"):
+            check_type(Derived, Callback)
+
+    def test_callback_protocol_requires_callable_instances(
+        self, typing_provider: Any
+    ) -> None:
+        class Callback(typing_provider.Protocol):
+            def __call__(self, value: int) -> object:
+                pass
+
+        class ConstructorOnly:
+            def __init__(self, value: int):
+                self.__call__ = lambda value: value
+
+        check_type(ConstructorOnly, Callback)
+        with pytest.raises(TypeCheckError, match="no method named '__call__'"):
+            check_type(ConstructorOnly, type[Callback])
+        with pytest.raises(TypeCheckError, match="not a callable"):
+            check_type(ConstructorOnly(1), Callback)
+
     @pytest.mark.parametrize("instantiate", [True, False], ids=["instance", "class"])
     @pytest.mark.parametrize("default", [False, True], ids=["required", "defaulted"])
     def test_keyword_only_as_standard(
