@@ -1,4 +1,0 @@
-Fixed parametrized ``ParamSpec`` aliases (like ``Fn[[int]]`` for
-``type Fn[**P] = Callable[P, int]``) raising ``TypeError`` during that check,
-and ``Annotated`` wrappers around those aliases skipping the check
-(PR by @Cherith1222)

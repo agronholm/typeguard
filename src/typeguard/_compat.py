@@ -1,0 +1,429 @@
+from __future__ import annotations
+
+import builtins
+import collections
+import contextlib
+import functools
+import inspect
+import types
+import typing
+from collections import abc
+from types import UnionType
+from typing import (
+    Annotated,
+    Any,
+    Callable,
+    Literal,
+    NewType,
+    TypeVar,
+    Union,
+    get_type_hints,
+)
+
+from typing_extensions import get_args, get_origin
+
+from ._checkers import (
+    _hashable_alias_args,
+    _never_types,
+    substitute_type_alias_args,
+    type_alias_types,
+)
+from ._exceptions import TypeCheckError
+
+_Key = tuple[int, tuple[Any, ...]]
+
+
+def _key(annotation: Any) -> _Key:
+    # Each substitution can recreate a parametrized alias. Using the alias
+    # alone would reject legitimate nesting such as Identity[Identity[int]].
+    origin = get_origin(annotation)
+    if type(origin) in type_alias_types:
+        return id(origin), _hashable_alias_args(get_args(annotation))
+
+    return id(annotation), ()
+
+
+def _normalize(annotation: Any) -> Any:
+    seen: set[_Key] = set()
+    while True:
+        origin = get_origin(annotation)
+        if origin is Annotated:
+            annotation = get_args(annotation)[0]
+            continue
+
+        alias = origin if type(origin) in type_alias_types else annotation
+        if type(alias) not in type_alias_types:
+            break
+
+        key = _key(annotation)
+        # A growing alias such as A[T] = A[list[T]] never repeats a key.
+        if key in seen or len(seen) >= 64:
+            raise TypeError("cannot compare recursive aliases")
+
+        seen.add(key)
+        annotation = (
+            substitute_type_alias_args(alias, get_args(annotation))
+            if origin is alias
+            else alias.__value__
+        )
+
+    if annotation is None:
+        return type(None)
+    if isinstance(annotation, TypeVar):
+        if annotation.__constraints__:
+            return Union[annotation.__constraints__]
+        return annotation.__bound__ or Any
+
+    if (
+        annotation is not Any
+        and annotation not in _never_types
+        and not isinstance(annotation, (type, NewType))
+        and get_origin(annotation) is None
+    ):
+        raise TypeError(f"expected a resolved type annotation, got {annotation!r}")
+
+    return annotation
+
+
+def _variance(origin: type, count: int) -> tuple[int, ...]:
+    if origin is abc.Mapping:
+        return (0, 1)
+    if origin in (abc.Coroutine, abc.Generator):
+        return (1, -1, 1)
+    if origin is abc.AsyncGenerator:
+        return (1, -1)
+    if origin in (
+        abc.Sequence,
+        abc.Iterable,
+        abc.Iterator,
+        abc.Collection,
+        abc.Set,
+        abc.AsyncIterable,
+        abc.AsyncIterator,
+        abc.Awaitable,
+        abc.Reversible,
+        abc.KeysView,
+        abc.ValuesView,
+        abc.ItemsView,
+        contextlib.AbstractContextManager,
+        contextlib.AbstractAsyncContextManager,
+        frozenset,
+        type,
+    ):
+        return (1,) * count
+
+    params = getattr(origin, "__parameters__", ())
+    if len(params) == count:
+        return tuple(
+            1 if param.__covariant__ else -1 if param.__contravariant__ else 0
+            for param in params
+        )
+
+    return (0,) * count
+
+
+class _TypeComparison:
+    def __init__(self, strict: bool):
+        self.strict = strict
+        self.active: set[tuple[_Key, _Key]] = set()
+
+    def compare(self, source: Any, target: Any) -> bool:
+        # Remember only active pairs, not all previous comparisons. The
+        # same type can legitimately occur more than once in a tuple.
+        key = (_key(source), _key(target))
+        if key in self.active or len(self.active) >= 64:
+            raise TypeError("cannot compare recursive annotations")
+
+        self.active.add(key)
+        try:
+            return self._compare(source, target)
+        finally:
+            self.active.remove(key)
+
+    def _callable_args(self, source: tuple[Any, ...], target: tuple[Any, ...]) -> bool:
+        params, result = source
+        expected, required = target
+        if not self.compare(result, required):
+            return False
+
+        if expected is Ellipsis:
+            return True
+        if params is Ellipsis:
+            return not self.strict
+        if not isinstance(params, list) or not isinstance(expected, list):
+            raise TypeError("cannot compare unresolved callable parameters")
+
+        # A supplied callable must accept every argument allowed by the target.
+        return len(params) == len(expected) and all(
+            self.compare(want, actual) for actual, want in zip(params, expected)
+        )
+
+    def _tuple_args(self, source: tuple[Any, ...], target: tuple[Any, ...]) -> bool:
+        if len(target) == 2 and target[1] is Ellipsis:
+            return all(
+                self.compare(item, target[0]) for item in source if item is not Ellipsis
+            )
+
+        return len(source) == len(target) and all(
+            actual is not Ellipsis and self.compare(actual, want)
+            for actual, want in zip(source, target)
+        )
+
+    def _compare_args(self, source: Any, target: Any) -> bool:  # noqa: C901
+        src = get_origin(source) or source
+        dest = get_origin(target) or target
+        args = get_args(source)
+        expected = get_args(target)
+        if not expected and not (
+            dest is tuple and target is not tuple and target is not typing.Tuple
+        ):
+            return True
+
+        # These concrete sequences have a known item type even when the
+        # source has no type arguments.
+        if src is str:
+            args = (str,)
+        elif src in (bytes, bytearray, range):
+            args = (int,)
+
+        if not args and not (
+            src is tuple and source is not tuple and source is not typing.Tuple
+        ):
+            return not self.strict
+
+        if dest is abc.Callable:
+            if src is type:
+                # A constructor produces an instance of the given class.
+                # Its type argument says nothing about the parameters.
+                return self._callable_args((Ellipsis, args[0]), expected)
+            if src is not abc.Callable:
+                # A callable object's generic parameters need not describe
+                # its __call__ signature.
+                return not self.strict
+
+            return self._callable_args(args, expected)
+        if dest is tuple:
+            return self._tuple_args(args, expected)
+        if src is tuple:
+            return self._tuple_args(args, (expected[0], Ellipsis))
+
+        if src is collections.Counter and len(args) == 1 and len(expected) == 2:
+            # Counter[T] is a mapping of T to int, so it carries the value
+            # type implicitly when compared against a two-argument mapping.
+            args = (args[0], int)
+        elif src is abc.ItemsView and len(args) == 2 and len(expected) == 1:
+            # ItemsView[K, V] iterates over (K, V) pairs when compared
+            # against a one-argument collection of items.
+            args = (types.GenericAlias(tuple, args),)
+        elif issubclass(src, abc.Mapping) and not issubclass(dest, abc.Mapping):
+            args = args[:1]
+        elif src is abc.Coroutine and dest is abc.Awaitable:
+            args = args[-1:]
+        elif src in (abc.Generator, abc.AsyncGenerator) and src is not dest:
+            args = args[:1]
+
+        if len(args) != len(expected):
+            return False
+
+        for actual, requested, variance in zip(
+            args, expected, _variance(dest, len(args))
+        ):
+            if variance >= 0 and not self.compare(actual, requested):
+                return False
+            if variance <= 0 and not self.compare(requested, actual):
+                return False
+
+        return True
+
+    def _literal_matches(self, value: Any, target: Any) -> bool:
+        target = _normalize(target)
+        if get_origin(target) is Literal:
+            return any(
+                type(value) is type(item) and value == item for item in get_args(target)
+            )
+
+        return self.compare(type(value), target)
+
+    def _compare(self, source: Any, target: Any) -> bool:  # noqa: C901
+        source = _normalize(source)
+        target = _normalize(target)
+        if (
+            source is target
+            or target is Any
+            or target is object
+            or source in _never_types
+        ):
+            return True
+
+        if get_origin(source) in (Union, UnionType):
+            return all(self.compare(item, target) for item in get_args(source))
+        if get_origin(target) in (Union, UnionType):
+            if get_origin(source) is Literal:
+                return all(
+                    any(
+                        self._literal_matches(value, option)
+                        for option in get_args(target)
+                    )
+                    for value in get_args(source)
+                )
+
+            return any(self.compare(source, item) for item in get_args(target))
+        if source is Any:
+            return not self.strict
+        if target in _never_types:
+            return False
+
+        if isinstance(source, NewType):
+            return self.compare(source.__supertype__, target)
+        if isinstance(target, NewType):
+            return False
+        if get_origin(source) is Literal:
+            return all(self._literal_matches(x, target) for x in get_args(source))
+        if get_origin(target) is Literal:
+            return False
+
+        origin = get_origin(source) or source
+        required = get_origin(target) or target
+        if required is float and issubclass(origin, int):
+            return True
+        if required is complex and issubclass(origin, (int, float)):
+            return True
+
+        return issubclass(origin, required) and self._compare_args(source, target)
+
+
+def is_type_compatible(source: Any, target: Any, *, strict: bool = False) -> bool:
+    """
+    Return whether a value described by *source* is assignable to *target*.
+
+    Pass resolved annotations, not values. This checks nominal inheritance, unions,
+    literals and common parameterized types, respecting variance. It does not infer
+    type variables across multiple arguments or check annotation metadata.
+
+    :param source: the type of the available value
+    :param target: the type accepted by the consumer
+    :param strict: require an unknown source to satisfy the target for every value
+    :raises TypeError: if the annotations cannot be compared
+    """
+    return _TypeComparison(strict).compare(source, target)
+
+
+def _unwrap_partial(value: Any) -> Any:
+    while isinstance(value, functools.partial):
+        value = value.func
+
+    return value
+
+
+def _implementation(value: Any) -> Any:
+    return value if inspect.isroutine(value) else value.__call__
+
+
+def functions_compatible(
+    producer: Callable[..., Any], consumer: Callable[..., Any], *, strict: bool = False
+) -> bool:
+    """
+    Check whether the producer's result can be the consumer's sole positional argument.
+
+    Neither function is called. Only use this with trusted annotations, which
+    :func:`typing.get_type_hints` may evaluate. A missing annotation counts as
+    :data:`typing.Any`.
+
+    :param strict: pass through to :func:`is_type_compatible`
+    """
+    if not callable(producer) or not callable(consumer):
+        raise TypeError("expected two callables")
+
+    signature = inspect.signature(consumer)
+    try:
+        bound = signature.bind(object())
+    except TypeError:
+        return False
+
+    # Bind the actual partial before reading hints from its implementation.
+    # A partial's __call__ wrapper does not carry the original annotations.
+    param = next(iter(bound.arguments))
+    producer = _unwrap_partial(producer)
+    consumer = _unwrap_partial(consumer)
+    if inspect.isclass(producer):
+        result: Any = producer
+    else:
+        source = _implementation(producer)
+        result = get_type_hints(source).get("return", Any)
+        if inspect.iscoroutinefunction(source):
+            result = abc.Coroutine[Any, Any, result]
+
+    if inspect.isclass(consumer):
+        sink = consumer.__init__
+    else:
+        sink = _implementation(consumer)
+
+    expected = get_type_hints(sink).get(param, Any)
+    return is_type_compatible(result, expected, strict=strict)
+
+
+def _annotation(value: Any, annotation: Any, where: str) -> Any:
+    if isinstance(annotation, str):
+        # Resolve simple names without evaluating arbitrary string expressions
+        # on a callable received as an argument.
+        namespace = getattr(value, "__globals__", {})
+        if annotation == "None":
+            return type(None)
+
+        annotation = namespace.get(
+            annotation, vars(builtins).get(annotation, inspect.Parameter.empty)
+        )
+
+    if annotation is inspect.Parameter.empty:
+        raise TypeCheckError(f"has a missing or unresolved {where} annotation")
+
+    return annotation
+
+
+def _require_compatible(source: Any, target: Any, where: str) -> None:
+    try:
+        if is_type_compatible(source, target, strict=True):
+            return
+    except TypeError as exc:
+        raise TypeCheckError(f"has an unresolved {where} annotation") from exc
+
+    raise TypeCheckError(f"has an incompatible {where} annotation")
+
+
+def check_callable_annotations(
+    value: Any, signature: inspect.Signature, arguments: Any, result: Any
+) -> None:
+    value = _unwrap_partial(value)
+    function = value.__init__ if inspect.isclass(value) else _implementation(value)
+    if isinstance(arguments, list):
+        expected = iter(arguments)
+        for param in signature.parameters.values():
+            if param.kind is inspect.Parameter.VAR_POSITIONAL:
+                types = list(expected)
+            elif param.kind in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                try:
+                    types = [next(expected)]
+                except StopIteration:
+                    break
+            else:
+                continue
+
+            for argument in types:
+                where = f"argument {param.name!r}"
+                actual = _annotation(function, param.annotation, where)
+                _require_compatible(argument, actual, where)
+
+    if result is Any:
+        return
+
+    if inspect.isclass(value):
+        actual_result: Any = value
+    else:
+        actual_result = _annotation(function, signature.return_annotation, "return")
+        if inspect.iscoroutinefunction(function):
+            actual_result = abc.Coroutine[Any, Any, actual_result]
+
+    _require_compatible(actual_result, result, "return")

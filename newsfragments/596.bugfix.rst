@@ -1,3 +1,0 @@
-Fixed type checking of extra values in a ``TypedDict`` when ``extra_items`` is
-wrapped in ``ReadOnly``
-(PR by @agammann)

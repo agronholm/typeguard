@@ -1,0 +1,73 @@
+name: test suite
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+    # publish.yml calls this suite once for each release tag.
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }} on ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep the 3.10 floor as long as it is supported by Typeguard.
+        python: ["3.10", "3.11", "3.15", "3.15t"]
+        platform: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - python: "3.12"
+            platform: ubuntu-latest
+          - python: "3.13"
+            platform: ubuntu-latest
+          - python: "3.14"
+            platform: ubuntu-latest
+          - python: "3.16"
+            platform: ubuntu-latest
+          - python: pypy3.11
+            platform: ubuntu-latest
+    uses: ./.github/workflows/test-suite.yml
+    with:
+      python: ${{ matrix.python }}
+      platform: ${{ matrix.platform }}
+      # Preserve the Linux coverage series across the workflow change.
+      upload-coverage: >-
+        ${{ matrix.platform == 'ubuntu-latest' && matrix.python != '3.15t'
+        && matrix.python != '3.16' }}
+
+  collateral:
+    name: ${{ matrix.env }}
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [docs, diffcov]
+    uses: ./.github/workflows/test-suite.yml
+    with:
+      tox-env: ${{ matrix.env }}
+
+  coveralls:
+    name: Finish Coveralls
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: coverallsapp/github-action@v2
+        with:
+          parallel-finished: true
+
+  check:
+    if: always()
+    needs: [test, collateral, coveralls]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require each upstream job to succeed
+        if: >-
+          ${{ needs.test.result != 'success' || needs.collateral.result != 'success'
+          || needs.coveralls.result != 'success' }}
+        run: exit 1
+      - run: echo "All checks passed"
