@@ -772,6 +772,30 @@ class TestParametrized:
 
 
 class TestTypeAlias:
+    @pytest.mark.parametrize(
+        "name", ["Growing", "MutualA", "WrappedGrowing", "GrowingIndirect"]
+    )
+    def test_growing_class_alias(self, dummymodule_py312, name):
+        alias = getattr(dummymodule_py312, name)[int]
+        assert check_type(int, type[alias]) is int
+        assert check_type(1, alias) == 1
+
+    def test_recursive_union_class_alias(self, dummymodule_py312):
+        alias = dummymodule_py312.RecursiveChoice[int]
+        check_type(bool, type[alias])
+        with pytest.raises(TypeCheckError, match="is not a subclass of int"):
+            check_type(str, type[alias])
+
+        growing = dummymodule_py312.GrowingChoice[int]
+        check_type(list, type[growing])
+        with pytest.raises(TypeCheckError):
+            check_type(str, type[growing])
+
+        choice = dummymodule_py312.FiniteChoice
+        check_type(bool, type[choice[choice[int]]])
+        with pytest.raises(TypeCheckError):
+            check_type(bytes, type[choice[choice[int]]])
+
     @pytest.mark.parametrize("name", ["Cyclic", "Indirect"])
     def test_cyclic_class_alias(self, dummymodule_py312, name):
         alias = getattr(dummymodule_py312, name)
