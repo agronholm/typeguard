@@ -232,6 +232,9 @@ The following types from the standard library have specialized support:
      - Checked as :class:`bool`
    * - :class:`typing.TypedDict`
      - Field types include type arguments supplied on the class or its bases.
+       With ``extra_items``, extra keys must be strings and their values must
+       match the specified type.
+
        On Python 3.11, ``typing.TypedDict`` can discard the bases of an indirect
        subclass. Typeguard can recover simple base names when the class source
        and the original names are available. Use ``typing_extensions.TypedDict``
