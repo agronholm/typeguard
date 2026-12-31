@@ -438,6 +438,12 @@ annotations, undoing any quotations in them (and the effects of
 variables containing forward references, or type aliases likewise containing forward
 references.
 
+For built-in generic types such as ``list["Tree"]``, a quoted name is looked up in
+the defining module of the enclosing ``TypedDict`` or ``NamedTuple``, then in the
+caller's locals, globals and builtins. Unresolved names and string expressions
+keep the existing warning when checked as item types. This does not evaluate
+a string supplied directly as the expected type to :func:`check_type`.
+
 Quoted references inside ``Callable`` annotations stay quoted during instrumentation.
 Callable checks inspect the signature's shape, so the referenced types can be defined later.
 

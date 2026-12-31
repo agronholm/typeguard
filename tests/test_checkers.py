@@ -4901,6 +4901,92 @@ def test_imported_str_forward_ref():
         check_type_internal(value, "Dict[str, int]", memo)
 
 
+class RecursiveTree(TypedDict):
+    name: str
+    children: list["RecursiveTree"]
+
+
+class RecursiveNode(NamedTuple):
+    children: tuple["RecursiveNode", ...]
+
+
+def test_nested_string_forward_references() -> None:
+    check_type(
+        {"name": "root", "children": [{"name": "leaf", "children": []}]}, RecursiveTree
+    )
+    with pytest.raises(TypeCheckError, match="is not an instance of str"):
+        check_type(
+            {"name": "root", "children": [{"name": 1, "children": []}]}, RecursiveTree
+        )
+
+    check_type(RecursiveNode((RecursiveNode(()),)), RecursiveNode)
+    with pytest.raises(TypeCheckError, match="is not a named tuple"):
+        check_type(RecursiveNode(("bad",)), RecursiveNode)  # type: ignore[arg-type]
+
+    check_type(["RecursiveTree"], list[Literal["RecursiveTree"]])
+
+    import tests.dummymodule
+
+    external = tests.dummymodule.TypedDictWithNestedForwardRef
+    check_type({"items": [tests.dummymodule.ModuleLocalClass()]}, external)
+    with pytest.raises(TypeCheckError, match="ModuleLocalClass"):
+        check_type({"items": [1]}, external)
+
+
+CyclicAlias = TypeAliasType("CyclicAlias", "CyclicAlias")
+
+
+def test_nested_string_forward_reference_fallbacks() -> None:
+    check_type([1], list["int"])
+    with pytest.raises(TypeCheckError, match="is not an instance of int"):
+        check_type(["a"], list["int"])
+
+    with pytest.warns(TypeHintWarning, match="Skipping type check"):
+        check_type([1], list["invalid ("])
+
+    check_type(1, ForwardRef("CyclicAlias"))
+
+
+def test_nested_string_scope_and_fallback() -> None:
+    from tests.dummymodule import TypedDictWithNestedForwardRef
+
+    # A caller's local must not shadow a field type in the declaring module.
+    ModuleLocalClass = str
+    with pytest.raises(TypeCheckError, match="ModuleLocalClass"):
+        check_type({"items": ["bad"]}, TypedDictWithNestedForwardRef)
+
+    # After the exception the same memo must use the caller's scope again.
+    memo = TypeCheckMemo(globals(), locals())
+    with pytest.raises(TypeCheckError):
+        check_type_internal({"items": [0]}, TypedDictWithNestedForwardRef, memo)
+
+    check_type_internal(["ok"], list["ModuleLocalClass"], memo)
+    with pytest.raises(TypeCheckError, match="is not an instance of str"):
+        check_type_internal([0], list["ModuleLocalClass"], memo)
+
+    with pytest.raises(TypeCheckError, match="is not an instance of int"):
+        check_type({"key": ["bad"]}, dict["str", list["int"]])
+
+    with pytest.raises(TypeCheckError, match="is not an instance of str"):
+        check_type([{"name": 1, "children": []}], list["RecursiveTree"])
+
+
+@pytest.mark.parametrize("name", ["MissingForwardType", "bad syntax!", "int()"])
+def test_unresolved_nested_string_warning(name: str) -> None:
+    with pytest.warns(TypeHintWarning, match="Skipping type check against"):
+        check_type([1], list[name])
+
+
+def test_nested_string_class_name() -> None:
+    check_type(bool, type["int"])
+    with pytest.raises(TypeCheckError, match="not a subclass of int"):
+        check_type(str, type["int"])
+
+    name = "MissingClass"
+    with pytest.raises(NameError):
+        check_type(int, type[name], forward_ref_policy=ForwardRefPolicy.ERROR)
+
+
 def test_check_against_tuple_success():
     check_type(1, (float, Union[str, int]))
 

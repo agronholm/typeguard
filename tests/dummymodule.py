@@ -644,3 +644,7 @@ def unpacking_assign_reusable(source):
     x: int
     x, y = z = source
     return x, y, z
+
+
+class TypedDictWithNestedForwardRef(TypedDict):
+    items: list["ModuleLocalClass"]
