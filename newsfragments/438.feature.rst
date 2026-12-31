@@ -1,3 +1,0 @@
-Added the ``argname`` parameter to ``check_type()`` to name the checked value in the
-error message, like the first argument of ``check_type()`` did before v3.0
-(PR by @cvas22)

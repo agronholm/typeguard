@@ -1,6 +1,0 @@
-Fixed protocol checks rejecting compatible implementations of keyword-only
-parameters. Implementations must also keep optional parameters optional, accept
-declared keyword names even with ``*args``, avoid collisions between positional-only
-parameters and arbitrary keywords, and accept calls without extra mandatory
-keyword-only arguments.
-(PR by @peterolkhov)

@@ -403,7 +403,7 @@ def _collect_string_names(value: str, names: set[str]) -> None:
     names.update(item.id for item in walk(parsed) if isinstance(item, Name))
 
 
-def collect_all_names(node: FunctionDef | AsyncFunctionDef) -> set[str]:
+def collect_all_names(node: FunctionDef | AsyncFunctionDef) -> set[str]:  # noqa: C901
     """
     Collect every name that user code in a function binds, declares or refers to.
 
@@ -442,7 +442,7 @@ def collect_all_names(node: FunctionDef | AsyncFunctionDef) -> set[str]:
     return names
 
 
-def collect_module_names(node: Module) -> set[str]:
+def collect_module_names(node: Module) -> set[str]:  # noqa: C901
     """
     Collect every name bound, declared or referred to at module scope.
 
@@ -844,7 +844,7 @@ class AnnotationTransformer(NodeTransformer):
 
         return copy_location(IfExp(condition, item, resolved), item)
 
-    def _visit_subscript(self, node: Subscript) -> expr | None:
+    def _visit_subscript(self, node: Subscript) -> expr | None:  # noqa: C901
         # The subscript of typing(_extensions).Literal can be any arbitrary string, so
         # don't try to evaluate it as code
         if node.slice:
@@ -895,7 +895,7 @@ class AnnotationTransformer(NodeTransformer):
                 and isinstance(node.slice.value, str)
                 and not self._memo.name_matches(node.value, *literal_names)
             ):
-                node.value = self.visit(node.value)
+                node.value = cast(expr, self.visit(node.value))
                 new_slice = self._visit_subscript_item(node.value, node.slice)
                 if new_slice is None:
                     if self._memo.name_matches(node.value, "typing.Optional"):
@@ -1049,7 +1049,7 @@ class TypeguardTransformer(NodeTransformer):
         return name != self._target_path[len(path)]
 
     @contextmanager
-    def _use_memo(
+    def _use_memo(  # noqa: C901
         self, node: ClassDef | FunctionDef | AsyncFunctionDef
     ) -> Generator[None, Any, None]:
         new_memo = TransformMemo(node, self._memo, self._memo.path + (node.name,))
@@ -1202,7 +1202,7 @@ class TypeguardTransformer(NodeTransformer):
             collector.visit(stmt)
         return collector.names
 
-    def visit_Module(self, node: Module) -> Module:
+    def visit_Module(self, node: Module) -> Module:  # noqa: C901
         self._module_memo = self._memo = TransformMemo(node, None, ())
         self._module_runtime_names = self._collect_module_runtime_names(node)
         self._postponed_annotations = any(
@@ -1341,7 +1341,7 @@ class TypeguardTransformer(NodeTransformer):
             self.generic_visit(node)
             return node
 
-    def visit_FunctionDef(
+    def visit_FunctionDef(  # noqa: C901
         self, node: FunctionDef | AsyncFunctionDef
     ) -> FunctionDef | AsyncFunctionDef | None:
         """
@@ -1720,7 +1720,7 @@ class TypeguardTransformer(NodeTransformer):
 
         return node
 
-    def visit_Assign(self, node: Assign) -> Any:
+    def visit_Assign(self, node: Assign) -> Any:  # noqa: C901
         """
         This injects a type check into a local variable assignment within a function
         body. The variable must have been annotated earlier in the function body.

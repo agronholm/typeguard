@@ -7,7 +7,7 @@ import linecache
 import os
 import sys
 from collections.abc import Sequence
-from functools import partial, wraps
+from functools import cached_property, partial, partialmethod, wraps
 from inspect import (
     Parameter,
     isasyncgenfunction,
@@ -114,7 +114,7 @@ def is_assertion_rewritten(f: FunctionType) -> bool:
     return module is not None and "@pytest_ar" in vars(module)
 
 
-def wrap_with_type_checks(f: FunctionType) -> FunctionType:
+def wrap_with_type_checks(f: FunctionType) -> FunctionType:  # noqa: C901
     """
     Wrap *f* so that its arguments and return value are type checked, without replacing
     its code object.
@@ -236,7 +236,7 @@ def try_wrap_test(f: FunctionType) -> FunctionType | None:
     return None
 
 
-def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionType | str:
+def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionType | str:  # noqa: C901
     if not getattr(f, "__code__", None):
         return "no code associated"
     elif not getattr(f, "__module__", None):
@@ -331,12 +331,12 @@ def instrument(f: T_CallableOrType, *, owner: type | None = None) -> FunctionTyp
     return new_function
 
 
-def _dataclass_init(
+def _dataclass_init(  # noqa: C901
     *, check_dataclass_init: bool, **overrides: Any
 ) -> Callable[[type], type]:
     """Wrap the generated initializer, which has no source for AST rewriting."""
 
-    def apply(cls: type) -> type:
+    def apply(cls: type) -> type:  # noqa: C901
         if not check_dataclass_init:
             return cls
 
@@ -438,7 +438,7 @@ def typechecked(
 ) -> Callable[[T_CallableOrType], T_CallableOrType]: ...
 
 
-def typechecked(
+def typechecked(  # noqa: C901
     target: T_CallableOrType | None = None,
     *,
     forward_ref_policy: ForwardRefPolicy | Unset = unset,
@@ -465,8 +465,9 @@ def typechecked(
 
     This can also be used as a class decorator. This will instrument all type annotated
     methods, including :func:`@classmethod <classmethod>`,
-    :func:`@staticmethod <staticmethod>`,  and :class:`@property <property>` decorated
-    methods in the class.
+    :func:`@staticmethod <staticmethod>`, :class:`@property <property>`,
+    :func:`@cached_property <functools.cached_property>` and
+    :class:`partialmethod <functools.partialmethod>` decorated methods in the class.
 
     .. note:: The decorator returns the original function or class when Python runs
         in optimized mode (``-O`` or ``-OO``) or when ``TYPEGUARD_DISABLE`` is set to
@@ -545,6 +546,40 @@ def typechecked(
                             kwargs[name] = retval
 
                 setattr(target, key, attr.__class__(**kwargs))
+            # Custom descriptors may need extra constructor arguments or carry
+            # their own state. Leave them intact as in earlier releases.
+            elif type(attr) is cached_property:
+                if is_method_of(attr.func, target):
+                    retval = instrument(attr.func, owner=target)
+                    if isfunction(retval):
+                        cached_wrapper = cached_property(retval)
+                        # The replacement is installed after class creation,
+                        # so __set_name__ will not run on its own.
+                        cached_wrapper.__set_name__(target, key)
+                        setattr(target, key, cached_wrapper)
+            elif type(attr) is partialmethod:
+                func = attr.func
+                if type(func) is classmethod or type(func) is staticmethod:
+                    if is_method_of(func.__func__, target):
+                        retval = instrument(func.__func__, owner=target)
+                        if isfunction(retval):
+                            setattr(
+                                target,
+                                key,
+                                partialmethod(
+                                    func.__class__(retval),
+                                    *attr.args,
+                                    **attr.keywords,
+                                ),
+                            )
+                elif is_method_of(func, target):
+                    retval = instrument(func, owner=target)
+                    if isfunction(retval):
+                        setattr(
+                            target,
+                            key,
+                            partialmethod(retval, *attr.args, **attr.keywords),
+                        )
 
         return target
 

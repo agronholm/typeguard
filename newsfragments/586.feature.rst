@@ -1,2 +1,0 @@
-Added checks for previously annotated local names bound by ``for``,
-``with ... as`` and their async variants, including unpacked targets

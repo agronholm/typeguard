@@ -1,3 +1,0 @@
-Fixed the values of extra items in a ``TypedDict`` not being type checked when its
-``extra_items`` type is given as a string (:pep:`728`)
-(PR by @cvas22)

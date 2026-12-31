@@ -113,6 +113,122 @@ elements of a list, annotate the element type (``list[Count]``). The marker does
 not change static typing. For example, an integer still satisfies
 ``Annotated[float, NoBool]``.
 
+Comparing annotations and function pipelines
+--------------------------------------------
+
+Use :func:`is_type_compatible` when you know the types but do not yet have
+a value. Argument order matters. The first type is what you can supply and
+the second is what the receiver accepts::
+
+    from collections.abc import Sequence
+
+    from typeguard import is_type_compatible
+
+    assert is_type_compatible(list[bool], Sequence[int])
+    assert not is_type_compatible(list[bool], list[int])
+
+A read-only sequence of integers can expose booleans. A mutable list of
+integers would allow a caller to insert an integer into a list of booleans.
+
+For a pipeline, :func:`functions_compatible` checks whether a consumer can
+take its producer's result as its only positional argument::
+
+    from typing import Any
+
+    from typeguard import functions_compatible
+
+    def produce(x: int) -> list[int]:
+        return [x]
+
+    def consume(items: list[int]) -> Any:
+        return items
+
+    assert functions_compatible(produce, consume)
+    assert functions_compatible(consume, produce)
+    assert not functions_compatible(consume, produce, strict=True)
+
+By default, an unknown type such as ``Any`` is compatible in either direction.
+With ``strict=True``, an unknown result cannot guarantee a more specific
+input. Missing annotations are treated as ``Any``. An async producer
+supplies a coroutine, since the pipeline does not await its result.
+For a ``functools.partial``, the remaining parameters determine the
+call shape and the underlying function supplies the annotations. A
+constructor type such as ``type[Widget]`` specifies its result but does
+not describe which arguments the constructor accepts.
+
+Use trusted functions only. Resolving their annotations may execute annotation
+expressions. These helpers compare resolved forms including unions, literals
+and common generic collections. They do not perform overload resolution,
+infer relationships between separate uses of a type variable, or implement
+arbitrary generic inheritance mappings. Recursive annotations and comparisons
+deeper than 64 levels raise :exc:`TypeError`. Unresolved annotations may raise
+:exc:`NameError` or :exc:`TypeError`. Keep using :func:`check_type` to validate
+actual values.
+
+
+Checking callable annotations
+-----------------------------
+
+A normal ``Callable`` check verifies the call shape. To check the annotations
+as well, add :class:`CheckSignature` to an :class:`~typing.Annotated` type::
+
+    from collections.abc import Callable
+    from typing import Annotated
+
+    from typeguard import CheckSignature, check_type
+
+    def render(number: float) -> str:
+        return str(number)
+
+    Formatter = Annotated[Callable[[int], str], CheckSignature]
+    check_type(render, Formatter)
+
+Here the callable must accept every allowed input and its result must fit the
+requested return type. Optional extra arguments may be omitted. An ellipsis
+in the callable type leaves the arguments unchecked, and an ``Any`` result
+leaves the return annotation unchecked.
+
+The marker requires an inspectable signature with annotations for the checked
+positions. It accepts resolved annotations and simple names in strings.
+Compound strings such as ``"list[int]"`` are left unevaluated and cause
+:exc:`TypeCheckError` when required. For an async callable, describe its
+coroutine result including the value produced by awaiting it. Inspect
+only trusted callables, as reading a signature can evaluate deferred
+Python annotations.
+
+
+Checking mock specifications
+----------------------------
+
+Use :func:`check_mock_specs` to validate the specification of a mock, including
+mocks nested inside containers or passed to a decorated function::
+
+    from unittest.mock import Mock
+    from typeguard import check_mock_specs, check_type
+
+    with check_mock_specs():
+        check_type((Mock(spec=int),), tuple[int])  # passes
+        check_type(Mock(), str)  # no specification to check
+        check_type(Mock(spec=int), str)  # raises TypeCheckError
+
+Standard library mocks expose the specification class through
+``__class__``. For another mock library, supply a mapping from the actual
+mock class to a function that returns its specification class or ``None``
+when the mock has no specification. For example, if your ``Stub`` objects
+store that information in ``spec``::
+
+    with check_mock_specs({Stub: lambda mock: mock.spec}):
+        check_type(Stub(int), int)
+
+Specifications are compared as types with :func:`is_type_compatible`.
+With ``check_generic_bases=True``, a concrete subclass binding such as
+``Box[int]`` also applies to mock arguments, including in generated
+dataclass initializers. A spec does not describe the contents of a mocked
+container or the return value of a mock. The setting is local to the
+current context. Leaving a nested block restores the previous extractors,
+even after an exception.
+
+
 Using the decorator
 -------------------
 
@@ -129,11 +245,14 @@ classes, in which case all the contained methods are instrumented::
 
     @typechecked
     class SomeClass:
-        # All type annotated methods (including static and class methods and properties)
-        # are type checked.
-        # Does not apply to inner classes!
-        def method(x: int) -> int:
+        # Type checking also applies to static methods, class methods and
+        # properties, but does not extend to inner classes.
+        def method(self, x: int) -> int:
             ...
+
+The class decorator also checks methods defined with :func:`functools.cached_property`
+and :class:`functools.partialmethod`. It leaves subclasses of these two descriptors
+unchanged to preserve their custom initialization and state.
 
 The decorator instruments functions by fetching the source code, parsing it to an
 abstract syntax tree using :func:`ast.parse`, modifying it to add type checking, and
@@ -241,9 +360,10 @@ on individual methods::
     IntBox(1)    # Accepted
     IntBox("x")  # Raises TypeCheckError
 
-The option is off by default. It uses concrete types in the bases of the
-actual subclass. Instantiating ``Box[int]`` directly does not make the type
-argument available during initialization. Unresolved or conflicting bindings
+The option is off by default. If you're using the pytest plugin, you can pass
+the ``--typeguard-check-generic-bases`` flag to enable it for instrumented
+packages. It uses concrete types in the bases of the actual subclass.
+Instantiating ``Box[int]`` directly does not make the type argument available during initialization. Unresolved or conflicting bindings
 retain the ordinary bound and constraint checks.
 
 
