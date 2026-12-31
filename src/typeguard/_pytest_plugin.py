@@ -58,6 +58,14 @@ def pytest_addoption(parser: Parser) -> None:
     add_ini_option("bool")
 
     group.addoption(
+        "--typeguard-check-generic-bases",
+        action="store_true",
+        help="resolve type variables in instance and class methods from concrete "
+        "generic base classes",
+    )
+    add_ini_option("bool")
+
+    group.addoption(
         "--typeguard-typecheck-fail-callback",
         action="store",
         help=(
@@ -128,6 +136,10 @@ def pytest_configure(config: Config) -> None:  # noqa: C901
     warn_on_unchecked_types_option = getoption("typeguard-warn-on-unchecked-types")
     if warn_on_unchecked_types_option:
         global_config.warn_on_unchecked_types = True
+
+    check_generic_bases_option = getoption("typeguard-check-generic-bases")
+    if check_generic_bases_option:
+        global_config.check_generic_bases = True
 
     fail_callback_option = getoption("typeguard-typecheck-fail-callback")
     if fail_callback_option:

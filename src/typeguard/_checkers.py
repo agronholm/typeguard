@@ -1139,7 +1139,18 @@ def check_signature_compatible(subject: Any, protocol: type, attrname: str) -> N
     except ValueError:
         return  # this can happen with builtins where the signature cannot be retrieved
 
-    protocol_sig = inspect.signature(getattr(protocol, attrname))
+    protocol_attr = getattr(protocol, attrname)
+    protocol_sig = inspect.signature(protocol_attr)
+    if protocol_attr is typing.SupportsRound.__round__:
+        # round() passes "ndigits" by position, and float.__round__() accepts it only
+        # that way, but the typing module doesn't declare it as positional-only.
+        protocol_sig = protocol_sig.replace(
+            parameters=[
+                param.replace(kind=Parameter.POSITIONAL_ONLY)
+                for param in protocol_sig.parameters.values()
+            ]
+        )
+
     protocol_type: typing.Literal["instance", "class", "static"] = "instance"
     subject_type: typing.Literal["instance", "class", "static"] = "instance"
 
