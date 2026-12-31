@@ -166,6 +166,18 @@ deeper than 64 levels raise :exc:`TypeError`. Unresolved annotations may raise
 actual values.
 
 
+Checking callback protocols
+---------------------------
+
+For a protocol with a ``__call__`` method, Typeguard checks the shape of the
+callable's signature when it is available. For example, a function with two
+required arguments cannot implement a callback accepting a single argument.
+This check also accounts for arguments already bound by :func:`functools.partial`.
+
+When passing a class to ``check_type(cls, Callback)``, the signature describes
+how to construct an instance. With ``check_type(cls, type[Callback])``, it
+describes how to call an instance of the class.
+
 Checking callable annotations
 -----------------------------
 
