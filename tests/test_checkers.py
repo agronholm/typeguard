@@ -3,7 +3,7 @@ import re
 import sys
 import tempfile
 import types
-from collections import deque
+from collections import deque, namedtuple
 from contextlib import nullcontext
 from contextvars import copy_context
 from datetime import timedelta
@@ -892,6 +892,35 @@ class TestUserDictAndMappingProxy:
                 annotation,
                 collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
             ).match("is not an instance of int")
+
+
+class TestAnyNamedTuple:
+    class Point(NamedTuple):
+        x: int
+
+    Pair = namedtuple("Pair", "a b")  # noqa: PYI024
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(Point(1), id="class"),
+            pytest.param(Pair(1, 2), id="factory"),
+        ],
+    )
+    def test_match(self, value: Any) -> None:
+        check_type(value, NamedTuple)
+        check_type(type(value), Type[NamedTuple])
+
+    @pytest.mark.parametrize(
+        "value",
+        [pytest.param(1, id="int"), pytest.param((1, 2), id="plain_tuple")],
+    )
+    def test_mismatch(self, value: Any) -> None:
+        with pytest.raises(TypeCheckError, match="is not a named tuple$"):
+            check_type(value, NamedTuple)
+
+        with pytest.raises(TypeCheckError, match="is not a named tuple class"):
+            check_type(type(value), Type[NamedTuple])
 
 
 class TestTypedDictClass:
