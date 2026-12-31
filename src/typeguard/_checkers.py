@@ -547,6 +547,12 @@ def check_typed_dict(  # noqa: C901
 
         argtype = _substitute_type_parameters(argtype, extra_bindings)
         for key in extra_keys:
+            try:
+                check_type_internal(key, str, memo)
+            except TypeCheckError as exc:
+                exc.append_path_element(f"key {key!r}")
+                raise
+
             argvalue = value[key]
             try:
                 check_type_internal(argvalue, argtype, memo)
