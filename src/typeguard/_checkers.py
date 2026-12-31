@@ -1053,6 +1053,8 @@ def _check_class_member(  # noqa: C901
         check_protocol(value, expected_class, (), memo)
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
+    elif (get_origin(expected_class) or expected_class) in (IO, TextIO, BinaryIO):
+        _check_io_class(value, expected_class)
     elif get_origin(expected_class) in (Union, UnionType):
         if seen:
             if ancestors and not ancestors.isdisjoint(seen):
@@ -1090,6 +1092,28 @@ def _check_class_member(  # noqa: C901
             raise TypeCheckError(
                 f"is not a subclass of {qualified_name(expected_class)}"
             )
+
+
+def _check_io_class(value: Any, expected_class: Any) -> None:
+    if isinstance(value, generic_alias_types):
+        value = get_origin(value)
+
+    origin_type = get_origin(expected_class) or expected_class
+    args = get_args(expected_class)
+
+    # The I/O classes of the standard library don't inherit from the typing classes, and
+    # SpooledTemporaryFile can hold either a text or a binary file
+    if issubclass(value, origin_type) or value is SpooledTemporaryFile:
+        return
+
+    if origin_type is TextIO or args == (str,):
+        if not issubclass(value, TextIOBase):
+            raise TypeCheckError("is not a text based I/O class")
+    elif origin_type is BinaryIO or args == (bytes,):
+        if not issubclass(value, (RawIOBase, BufferedIOBase)):
+            raise TypeCheckError("is not a binary I/O class")
+    elif not issubclass(value, IOBase):
+        raise TypeCheckError("is not an I/O class")
 
 
 def check_newtype(
