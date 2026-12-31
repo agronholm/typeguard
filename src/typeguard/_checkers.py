@@ -1654,10 +1654,7 @@ UNRESOLVED_FORWARDREF = object()
 def _evaluate_string_forwardref(annotation: str, memo: TypeCheckMemo) -> Any:
     module = memo._defining_module
     if module is not None and module in sys.modules:
-        try:
-            return evaluate_forwardref(ForwardRef(annotation, module=module), memo)
-        except NameError:
-            pass
+        return evaluate_forwardref(ForwardRef(annotation, module=module), memo)
     return evaluate_forwardref(ForwardRef(annotation), memo)
 
 
@@ -1956,7 +1953,7 @@ def check_type_internal(  # noqa: C901
                     return
                 try:
                     annotation = _evaluate_string_forwardref(origin_type, memo)
-                except NameError:
+                except (NameError, SyntaxError):
                     pass  # Preserve the warning below for unresolved references.
                 else:
                     if seen is None:

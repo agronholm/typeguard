@@ -4525,26 +4525,18 @@ def test_nested_string_forward_references() -> None:
         check_type({"items": [1]}, external)
 
 
-class FallbackForwardRef(TypedDict):
-    items: list["CallerOnlyType"]  # noqa: F821
-
-
-CyclicStringRefA = "CyclicStringRefB"
-CyclicStringRefB = "CyclicStringRefA"
+CyclicAlias = TypeAliasType("CyclicAlias", "CyclicAlias")
 
 
 def test_nested_string_forward_reference_fallbacks() -> None:
-    class CallerOnlyType:
-        pass
-
-    check_type({"items": [CallerOnlyType()]}, FallbackForwardRef)
-    with pytest.raises(TypeCheckError, match="CallerOnlyType"):
-        check_type({"items": [1]}, FallbackForwardRef)
+    check_type([1], list["int"])
+    with pytest.raises(TypeCheckError, match="is not an instance of int"):
+        check_type(["a"], list["int"])
 
     with pytest.warns(TypeHintWarning, match="Skipping type check"):
         check_type([1], list["invalid ("])
 
-    check_type([1], list["CyclicStringRefA"])
+    check_type(1, ForwardRef("CyclicAlias"))
 
 
 def test_check_against_tuple_success():
