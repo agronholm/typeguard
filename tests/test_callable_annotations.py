@@ -226,6 +226,42 @@ def test_variadic_suffix_reaches_star():
         check_type(wrong, annotation)
 
 
+def test_unpacked_generic_alias() -> None:
+    from typing import TypeVar
+
+    from typing_extensions import TypeAliasType
+
+    T = TypeVar("T")
+    Pair = TypeAliasType("Pair", tuple[T, str], type_params=(T,))
+    Identity = TypeAliasType("Identity", T, type_params=(T,))
+    Wrapped = TypeAliasType("Wrapped", Annotated[T, "tag"], type_params=(T,))
+    Via = TypeAliasType("Via", Identity[T], type_params=(T,))
+    pair = Unpack[Identity[Identity[Pair[int]]]]
+    hint = Callable[[pair], None]
+
+    def good(a: int, b: str) -> None:
+        raise AssertionError
+
+    def bad(a: int, b: bytes) -> None:
+        raise AssertionError
+
+    for wrapper in (Identity, Wrapped, Via):
+        pack = Unpack[wrapper[wrapper[Pair[int]]]]
+        check_type(good, Callable[[pack], None])
+        check_type((1, "ok"), tuple[pack])
+        with pytest.raises(TypeCheckError, match="item 1"):
+            check_type((1, 2), tuple[pack])
+
+    check_type(good, Annotated[hint, CheckSignature])
+    check_type(lambda a, b, c, d: None, Callable[[pair, pair], None])
+    with pytest.raises(TypeCheckError, match="too few arguments"):
+        check_type(lambda: None, hint)
+    with pytest.raises(TypeCheckError, match="too many mandatory"):
+        check_type(lambda a, b, c: None, hint)
+    with pytest.raises(TypeCheckError, match="argument 'b'"):
+        check_type(bad, Annotated[hint, CheckSignature])
+
+
 def test_unpacked_arguments_skip_optional_keyword_only():
     def callback(value: int, *, name: str = "") -> bool:
         raise AssertionError

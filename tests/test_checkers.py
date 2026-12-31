@@ -246,6 +246,13 @@ class TestCallable:
         with pytest.raises(TypeCheckError, match="recursive"):
             check_type(lambda *args: None, Callable[[Unpack[alias]], None])
 
+    @pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 695")
+    def test_growing_callable_unpack(self):
+        from .dummymodule_py312 import GrowingPack
+
+        with pytest.raises(TypeCheckError, match="recursive"):
+            check_type(lambda *args: None, Callable[[Unpack[GrowingPack[int]]], None])
+
     def test_repeated_callable_unpack(self):
         pair = Unpack[Tuple[int, str]]
         annotation = Callable[[pair, pair], None]

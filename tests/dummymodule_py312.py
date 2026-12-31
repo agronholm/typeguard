@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 type Cyclic = Cyclic
 # TypeAliasType cannot be unpacked with a star on Python 3.12 and 3.13.
 type RecursivePack = tuple[Unpack[RecursivePack]]  # noqa: UP044
+type GrowingPack[T] = tuple[Unpack[GrowingPack[list[T]]]]  # noqa: UP044
 type LeftPack = tuple[Unpack[RightPack]]  # noqa: UP044
 type RightPack = tuple[Unpack[LeftPack]]  # noqa: UP044
 type Indirect = Annotated[Link, "meta"]

@@ -782,25 +782,34 @@ def _iter_callable_args(
     arguments: list[Any],
 ) -> collections.abc.Iterator[tuple[Any, bool]]:
     # Keep ancestors local to each branch. The same pack can be used twice.
-    pending: list[tuple[Any, tuple[Any, ...]]] = [
-        (arg, ()) for arg in reversed(arguments)
+    pending: list[tuple[Any, dict[Any, Any]]] = [
+        (arg, {}) for arg in reversed(arguments)
     ]
     while pending:
-        arg, parents = pending.pop()
-        unpacked = _get_unpacked_tuple_args(arg)
+        arg, aliases = pending.pop()
+        unpacked = _get_unpacked_tuple_args(arg, aliases)
         if unpacked is None:
             yield arg, False
         elif unpacked and unpacked[-1] is Ellipsis:
             yield unpacked[0], True
         else:
-            if any(arg is parent for parent in parents):
-                raise TypeCheckError("cannot expand a recursive callable argument")
-
-            path = (*parents, arg)
-            pending.extend((child, path) for child in reversed(unpacked))
+            pending.extend((child, aliases.copy()) for child in reversed(unpacked))
 
 
-def _get_unpacked_tuple_args(param: Any) -> tuple[Any, ...] | None:
+def _pack_size(annotation: Any) -> int:
+    # Count the supplied arguments only, without expanding alias definitions.
+    size = 0
+    pending = [annotation]
+    while pending:
+        size += 1
+        pending.extend(get_args(pending.pop()))
+
+    return size
+
+
+def _get_unpacked_tuple_args(
+    param: Any, aliases: dict[Any, Any] | None = None
+) -> tuple[Any, ...] | None:
     """
     Return the type arguments of an unpacked tuple (``*tuple[str, ...]`` or
     ``Unpack[tuple[str, ...]]``), or ``None`` if ``param`` is not one.
@@ -816,16 +825,29 @@ def _get_unpacked_tuple_args(param: Any) -> tuple[Any, ...] | None:
         origin is typing_extensions.Unpack or origin is getattr(typing, "Unpack", None)
     ):
         inner = get_args(param)[0]
-        aliases: set[Any] = set()
-        while type(inner) in type_alias_types or get_origin(inner) is Annotated:
-            if type(inner) in type_alias_types:
-                if inner in aliases:
-                    raise TypeCheckError("cannot unpack a recursive type alias")
+        if aliases is None:
+            aliases = {}
 
-                aliases.add(inner)
-                inner = inner.__value__
-            else:
-                inner = inner.__origin__
+        while True:
+            origin = get_origin(inner)
+            if origin is Annotated:
+                inner = get_args(inner)[0]
+                continue
+
+            alias = origin if type(origin) in type_alias_types else inner
+            if type(alias) not in type_alias_types:
+                break
+            # A nested wrapper such as Identity[Identity[Pair[int]]] consumes
+            # arguments. Repeating an alias without shrinking is a cycle.
+            if alias in aliases and _pack_size(inner) >= _pack_size(aliases[alias]):
+                raise TypeCheckError("cannot unpack a recursive type alias")
+
+            aliases[alias] = inner
+            inner = (
+                substitute_type_alias_args(alias, get_args(inner))
+                if alias is origin
+                else alias.__value__
+            )
 
         if inner is not Tuple and get_origin(inner) in (tuple, Tuple):
             # On Python 3.10, get_args(tuple[()]) returns ((),) rather than ()
