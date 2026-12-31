@@ -1,3 +1,0 @@
-Fixed postponed annotations such as ``pandas.Series[float]`` raising ``TypeError``
-when the class is generic only in type stubs. Typeguard checks the runtime
-class without modifying it.

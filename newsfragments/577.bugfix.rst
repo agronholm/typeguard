@@ -1,4 +1,0 @@
-Fixed the element type of ``Deque`` (``collections.deque``), ``MutableSequence`` and
-``MutableSet`` annotations not being checked, unlike the already supported ``List``,
-``Sequence``, ``Set`` and ``FrozenSet``
-(PR by @sneha4175)

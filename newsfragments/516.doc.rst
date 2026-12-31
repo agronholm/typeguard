@@ -1,2 +1,0 @@
-Clarified how to check every item in a collection and how direct ``check_type()``
-calls differ from instrumented functions. The default remains ``FIRST_ITEM``.

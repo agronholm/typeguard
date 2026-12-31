@@ -1,3 +1,0 @@
-Fixed ``@typechecked`` failing when a module has no source file but the function
-source is available through ``linecache``, as in notebook cells
-(PR by @M-Colley)

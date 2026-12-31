@@ -15,3 +15,6 @@ build/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+/coverage.xml
+/diffcov.html
+/.venv
