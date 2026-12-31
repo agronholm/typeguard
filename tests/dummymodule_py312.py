@@ -1,4 +1,6 @@
-from typing import TYPE_CHECKING, Annotated, Unpack
+from typing import TYPE_CHECKING, Annotated
+
+from typing_extensions import Unpack
 
 from typeguard import typechecked
 
