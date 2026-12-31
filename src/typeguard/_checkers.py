@@ -1258,8 +1258,9 @@ def check_io(
         raise TypeCheckError("is not an I/O object")
 
 
-def check_signature_compatible(subject: type, protocol: type, attrname: str) -> None:  # noqa: C901
-    subject_attr = getattr(subject, attrname)
+def check_signature_compatible(  # noqa: C901
+    subject: Any, protocol: type, attrname: str, subject_attr: Any
+) -> None:
     try:
         subject_sig = inspect.signature(subject_attr)
     except ValueError:
@@ -1291,16 +1292,19 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
 
             break
 
-    # Check if the subject-side method is a class method or static method
-    for klass in subject.__mro__:
-        if attrname in klass.__dict__:
-            descriptor = klass.__dict__[attrname]
-            if isinstance(descriptor, staticmethod):
-                subject_type = "static"
-            elif isinstance(descriptor, classmethod):
-                subject_type = "class"
-
-            break
+    # Reuse the callable read from the subject. Look up the descriptor
+    # without invoking a property or a dynamic attribute a second time.
+    takes_self = isclass(subject)
+    descriptor = inspect.getattr_static(subject, attrname, None)
+    if isinstance(descriptor, staticmethod):
+        subject_type = "static"
+    elif isinstance(descriptor, classmethod):
+        subject_type = "class"
+    elif not takes_self and (
+        not inspect.isroutine(descriptor)
+        or descriptor is not inspect.getattr_static(type(subject), attrname, None)
+    ):
+        subject_type = protocol_type
 
     if protocol_type == "instance" and subject_type != "instance":
         raise TypeCheckError(
@@ -1351,7 +1355,7 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
     # Remove the "self" parameters from instance methods before matching arguments.
     if protocol_type == "instance" and protocol_args:
         protocol_args.pop(0)
-    if subject_type == "instance" and subject_args:
+    if takes_self and subject_type == "instance" and subject_args:
         subject_args.pop(0)
 
     protocol_kwonlyargs = {
@@ -1579,9 +1583,8 @@ def _check_protocol(  # noqa: C901
 
             # TODO: implement assignability checks for parameter and return value
             #  annotations
-            subject = value if isclass(value) else value.__class__
             try:
-                check_signature_compatible(subject, origin_type, attrname)
+                check_signature_compatible(value, origin_type, attrname, subject_member)
             except TypeCheckError as exc:
                 raise TypeCheckError(
                     f"is not compatible with the {origin_type.__qualname__} "
