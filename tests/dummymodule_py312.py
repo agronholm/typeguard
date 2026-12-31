@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated
 
 from typeguard import typechecked
@@ -45,3 +46,40 @@ class ParametrizedClass[T]:
 @typechecked
 def parametrized_func[T](x: T, y: str) -> T:
     return x
+
+
+@typechecked
+def bound_type_param_func[T: int](x: T) -> T:
+    return x
+
+
+@typechecked
+def type_param_class_func[T](x: type[T]) -> T:
+    return x()
+
+
+@typechecked
+def param_spec_func[**P, T](
+    func: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> T:
+    return func(*args, **kwargs)
+
+
+@typechecked
+def type_var_tuple_func[*Ts](x: tuple[*Ts]) -> tuple[*Ts]:
+    return x
+
+
+@typechecked
+class BoundParametrizedClass[T: int]:
+    def method(self, x: T) -> T:
+        return x
+
+    def shadowing_method[T: str](self, x: T) -> T:
+        return x
+
+
+class PartiallyInstrumentedClass[T: int]:
+    @typechecked
+    def method(self, x: T) -> T:
+        return x
