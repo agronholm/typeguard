@@ -931,6 +931,13 @@ class TestUnpackKwargs:
             with pytest.raises(TypeCheckError, match=message):
                 func(**kwargs)
 
+    def test_forward_reference(self) -> None:
+        class Options(TypedDict):
+            a: int
+
+        with pytest.raises(TypeCheckError, match="value of key 'a' of dict"):
+            check_type({"a": "x"}, dict[str, Unpack["Options"]])
+
 
 class TestTypedDictClass:
     def test_required_key_cannot_be_optional(self, typing_provider: Any) -> None:
