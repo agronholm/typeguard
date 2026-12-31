@@ -1124,6 +1124,20 @@ def _check_class_member(  # noqa: C901
         check_protocol(value, expected_class, (), memo, subclass_check=True)
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
+    elif is_typeddict(get_origin(expected_class) or expected_class):
+        # Share the field, mutability and extra item rules with is_type_compatible().
+        # issubclass() does not support TypedDict as its second argument.
+        from ._compat import _TypeComparison
+
+        try:
+            compatible = _TypeComparison(False, memo).compare(value, expected_class)
+        except TypeError as exc:
+            raise TypeCheckError(str(exc)) from exc
+
+        if not compatible:
+            raise TypeCheckError(
+                f"is not a subclass of {qualified_name(expected_class)}"
+            )
     elif get_origin(expected_class) in (Union, UnionType):
         if seen:
             if ancestors and not ancestors.isdisjoint(seen):

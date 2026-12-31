@@ -894,6 +894,134 @@ class TestUserDictAndMappingProxy:
             ).match("is not an instance of int")
 
 
+class TestTypedDictClass:
+    def test_required_key_cannot_be_optional(self, typing_provider: Any) -> None:
+        class Mandatory(typing_provider.TypedDict):
+            key: int
+
+        class Maybe(typing_provider.TypedDict, total=False):
+            key: int
+
+        with pytest.raises(TypeCheckError, match="not a subclass"):
+            check_type(Maybe, Type[Mandatory])
+        with pytest.raises(TypeCheckError, match="not a subclass"):
+            check_type(Mandatory, Type[Maybe])
+
+    def test_equivalent_required_keys(self) -> None:
+        from typing_extensions import Required, TypedDict
+
+        class Plain(TypedDict):
+            key: int
+
+        class Explicit(TypedDict, total=False):
+            key: Required[int]
+
+        check_type(Plain, Type[Explicit])
+        check_type(Explicit, Type[Plain])
+
+    def test_missing_and_readonly_keys(self) -> None:
+        from typing_extensions import ReadOnly, TypedDict
+
+        class Mutable(TypedDict):
+            key: int
+
+        class Frozen(TypedDict):
+            key: ReadOnly[int]
+
+        class Other(TypedDict):
+            other: int
+
+        check_type(Mutable, type[Frozen])
+        with pytest.raises(TypeCheckError, match="not a subclass"):
+            check_type(Frozen, type[Mutable])
+        with pytest.raises(TypeCheckError, match="not a subclass"):
+            check_type(Other, type[Mutable])
+
+    def test_readonly_and_extra_items(self) -> None:
+        from typing_extensions import ReadOnly, TypedDict
+
+        class Numbers(TypedDict, extra_items=int):
+            pass
+
+        class Closed(TypedDict, closed=True):
+            pass
+
+        class Item(TypedDict, total=False):
+            key: ReadOnly[object]
+
+        class RequiredNumber(TypedDict):
+            key: int
+
+        check_type(RequiredNumber, type[Item])
+        check_type(Numbers, type[Item])
+        check_type(Closed, type[Item])
+        with pytest.raises(TypeCheckError, match="not a subclass"):
+            check_type(Numbers, type[Closed])
+
+    def test_local_and_unresolved_keys(self) -> None:
+        from typing_extensions import TypedDict
+
+        class Local:
+            pass
+
+        class Direct(TypedDict):
+            key: Local
+
+        class Deferred(TypedDict):
+            key: "Local"
+
+        class Unresolved(TypedDict):
+            key: "NotDefinedHere"  # noqa: F821
+
+        check_type(Direct, type[Deferred])
+        check_type(Unresolved, type[Unresolved])
+        with pytest.raises(TypeCheckError, match="expected a resolved type annotation"):
+            check_type(Direct, type[Unresolved])
+
+    def test_deferred_keys(self) -> None:
+        from typing_extensions import Required, TypedDict
+
+        class Plain(TypedDict):
+            key: Annotated[int, "tag"]
+
+        class Deferred(TypedDict, total=False):
+            key: "Annotated[Required[int], 'tag']"
+
+        check_type(Deferred, type[Plain])
+        check_type(Plain, type[Deferred])
+
+    def test_valid(self, typing_provider: Any):
+        class Base(typing_provider.TypedDict):
+            a: int
+
+        class Child(Base):
+            b: str
+
+        check_type(Base, Type[Base])
+        check_type(Child, Type[Base])
+        check_type(Base, Type[Union[Base, str]])
+
+    @pytest.mark.parametrize("value", [int, dict])
+    def test_not_a_typeddict(self, typing_provider: Any, value):
+        class Base(typing_provider.TypedDict):
+            a: int
+
+        pytest.raises(TypeCheckError, check_type, value, Type[Base]).match(
+            "is not a subclass of"
+        )
+
+    def test_incompatible_typeddict(self, typing_provider: Any):
+        class Base(typing_provider.TypedDict):
+            a: int
+
+        class Other(typing_provider.TypedDict):
+            a: str
+
+        pytest.raises(TypeCheckError, check_type, Other, Type[Base]).match(
+            "is not a subclass of"
+        )
+
+
 class TestTypedDict:
     @pytest.mark.parametrize(
         "value, total, error_re",

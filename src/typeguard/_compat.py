@@ -160,13 +160,21 @@ def _typeddict_item(
 
 
 def _typeddict_fields(
-    annotation: Any,
+    annotation: Any, memo: TypeCheckMemo | None
 ) -> tuple[dict[str, _TypedDictItem], _TypedDictItem | None]:
     cls = get_origin(annotation) or annotation
-    memo = TypeCheckMemo({}, {})
     extra = getattr(cls, "__extra_items__", NoExtraItems)
     try:
-        hints = get_type_hints(cls, include_extras=True)
+        try:
+            hints = get_type_hints(cls, include_extras=True)
+        except NameError:
+            if memo is None:
+                raise
+            # A class check may have access to names from an enclosing function.
+            hints = get_type_hints(cls, localns=memo.locals, include_extras=True)
+
+        if memo is None:
+            memo = TypeCheckMemo({}, {})
         if isinstance(extra, str):
             extra = typing.ForwardRef(extra, module=cls.__module__)
         if isinstance(extra, typing.ForwardRef):
@@ -197,8 +205,9 @@ def _typeddict_fields(
 
 
 class _TypeComparison:
-    def __init__(self, strict: bool):
+    def __init__(self, strict: bool, memo: TypeCheckMemo | None = None):
         self.strict = strict
+        self.memo = memo
         self.active: set[tuple[_Key, _Key]] = set()
 
     def compare(self, source: Any, target: Any) -> bool:
@@ -340,8 +349,8 @@ class _TypeComparison:
         if not is_typeddict(get_origin(source) or source):
             return False
 
-        actual, source_extra = _typeddict_fields(source)
-        expected, target_extra = _typeddict_fields(target)
+        actual, source_extra = _typeddict_fields(source, self.memo)
+        expected, target_extra = _typeddict_fields(target, self.memo)
         for key, item in expected.items():
             if not self._compare_item(actual.get(key, source_extra), item):
                 return False
