@@ -2816,6 +2816,12 @@ class TestAnyNamedTuple:
         with pytest.raises(TypeCheckError, match="is not a named tuple class"):
             check_type(type(value), Type[NamedTuple])
 
+    def test_generic_class(self) -> None:
+        class Box(namedtuple("Box", "a"), Generic[TypeVar("T")]):  # noqa: PYI024
+            pass
+
+        check_type(Box[int], Type[NamedTuple])
+
 
 class TestNewType:
     def test_simple_valid(self):
