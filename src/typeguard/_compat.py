@@ -33,7 +33,7 @@ from typing_extensions import (
 from ._checkers import (
     _generic_field_bindings,
     _hashable_alias_args,
-    _iter_callable_args,
+    _iter_unpacked_args,
     _never_types,
     _substitute_type_parameters,
     substitute_type_alias_args,
@@ -542,7 +542,7 @@ def _check_positional_types(
 def _check_packed_types(
     function: Any, signature: inspect.Signature, arguments: list[Any]
 ) -> None:
-    expanded = list(_iter_callable_args(arguments))
+    expanded = list(_iter_unpacked_args(arguments))
     types = [item for item, _ in expanded]
     packs = [index for index, (_, variadic) in enumerate(expanded) if variadic]
     if not packs:

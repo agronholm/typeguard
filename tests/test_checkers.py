@@ -2430,6 +2430,19 @@ class TestTuple:
             TypeCheckError, check_type, (1,), annotated_type[Unpack[Pair]]
         ).match(r"tuple has wrong number of elements \(expected 2, got 1 instead\)")
 
+    def test_nested_unpack(self, annotated_type: Any):
+        row = annotated_type[str, Unpack[annotated_type[int, ...]]]
+        annotation = annotated_type[Unpack[row], bool]
+        check_type(("a", True), annotation)
+        check_type(("a", 1, 2, False), annotation)
+
+    def test_nested_unpack_bad_element(self, annotated_type: Any):
+        row = annotated_type[str, Unpack[annotated_type[int, ...]]]
+        annotation = annotated_type[Unpack[row], bool]
+        pytest.raises(TypeCheckError, check_type, ("a", "bad", True), annotation).match(
+            "item 1 of tuple is not an instance of int"
+        )
+
     def test_unpacked_typevartuple(self, annotated_type: Any):
         check_type((1, "a", 2.5), annotated_type[int, Unpack[Ts]])
 
