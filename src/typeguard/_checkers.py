@@ -383,6 +383,46 @@ def check_mapping(  # noqa: C901
                     raise
 
 
+def _generic_parameter_bindings(
+    cls: Any, args: tuple[Any, ...], bindings: dict[Any, Any] | None = None
+) -> dict[Any, Any]:
+    """Map the type parameters of a generic TypedDict or NamedTuple to concrete types.
+
+    Follows specialized bases, so a subclass like Child(Parent[int]) picks up the
+    arguments its parent was specialized with.
+    """
+    if bindings is None:
+        bindings = {}
+
+    params = tuple(getattr(cls, "__parameters__", ()) or ())
+    local: dict[Any, Any] = {}
+    if args and params:
+        for param, arg in zip(params, args):
+            local[param] = arg
+            bindings.setdefault(param, arg)
+
+    for base in getattr(cls, "__orig_bases__", ()) or ():
+        origin = get_origin(base)
+        if not isinstance(origin, type):
+            continue
+
+        base_args = tuple(
+            local.get(arg, bindings.get(arg, arg)) if isinstance(arg, TypeVar) else arg
+            for arg in get_args(base)
+        )
+        _generic_parameter_bindings(origin, base_args, bindings)
+
+    return bindings
+
+
+def _substitute_type_parameters(hint: Any, bindings: dict[Any, Any]) -> Any:
+    if not bindings:
+        return hint
+
+    substituted = _apply_alias_substitution(hint, bindings)
+    return hint if substituted is _UNSUBSTITUTED else substituted
+
+
 def check_typed_dict(  # noqa: C901
     value: Any,
     origin_type: Any,
@@ -394,6 +434,7 @@ def check_typed_dict(  # noqa: C901
 
     declared_keys = frozenset(origin_type.__annotations__)
     required_keys = set(origin_type.__required_keys__)
+    bindings = _generic_parameter_bindings(origin_type, args)
     existing_keys = set(value)
     if extra_keys := existing_keys - declared_keys:
         if (
@@ -408,6 +449,8 @@ def check_typed_dict(  # noqa: C901
         # ForwardRef. Resolve them using the same policy as ordinary references.
         if isinstance(argtype, str):
             argtype = ForwardRef(argtype, module=origin_type.__module__)
+
+        argtype = _substitute_type_parameters(argtype, bindings)
 
         # Look through Annotated for ReadOnly, preserving metadata for checkers.
         extra_metadata: tuple[Any, ...] = ()
@@ -477,7 +520,7 @@ def check_typed_dict(  # noqa: C901
         if metadata and annotation is not Any and annotation is not SubclassableAny:
             annotation = Annotated[(annotation, *metadata)]
 
-        type_hints[key] = annotation
+        type_hints[key] = _substitute_type_parameters(annotation, bindings)
 
     if missing_keys := required_keys - existing_keys:
         keys_formatted = ", ".join(f'"{key}"' for key in sorted(missing_keys, key=repr))
@@ -691,7 +734,9 @@ def check_tuple(  # noqa: C901
                 for name, annotation in getattr(base, "__annotations__", {}).items()
                 if name in field_names
             }
+        bindings = _generic_parameter_bindings(origin_type, args)
         for name, field_type in field_types.items():
+            field_type = _substitute_type_parameters(field_type, bindings)
             try:
                 check_type_internal(getattr(value, name), field_type, memo)
             except TypeCheckError as exc:
