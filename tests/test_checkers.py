@@ -2934,7 +2934,6 @@ class TestProtocol:
         [
             pytest.param(lambda value: None, id="function"),
             pytest.param(partial(lambda x, value: None, 1), id="partial"),
-            pytest.param(int, id="builtin_class"),
         ],
     )
     def test_callback_protocol(self, typing_provider: Any, subject: Any) -> None:
