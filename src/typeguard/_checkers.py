@@ -708,6 +708,18 @@ def check_sequence(
                 raise
 
 
+def check_user_list(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.UserList):
+        raise TypeCheckError("is not an instance of collections.UserList")
+
+    check_sequence(value, origin_type, args, memo)
+
+
 def check_collection(
     value: Any,
     origin_type: Any,
@@ -2046,6 +2058,7 @@ origin_type_checkers: dict[
     collections.OrderedDict: check_mapping,
     OrderedDict: check_mapping,
     collections.UserDict: check_mapping,
+    collections.UserList: check_user_list,
     types.MappingProxyType: check_mapping,
     Sequence: check_sequence,
     collections.abc.Sequence: check_sequence,

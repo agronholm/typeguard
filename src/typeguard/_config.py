@@ -50,6 +50,7 @@ class CollectionCheckStrategy(Enum):
     * ``Reversible``
     * ``Set``
     * ``UserDict``
+    * ``UserList``
     * ``ValuesView``
     * ``Tuple[<type>, ...]`` (arbitrarily sized tuples)
 
