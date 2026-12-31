@@ -270,18 +270,40 @@ def check_callable(  # noqa: C901
                 elif param.kind == Parameter.VAR_POSITIONAL:
                     has_varargs = True
 
-            if num_mandatory_pos_args > len(argument_types):
+            # Expand any unpacked tuple or TypeVarTuple (PEP 646) into the number of
+            # arguments that are always passed and the variadic part, if there is one
+            num_expected_args = 0
+            variadic_type: Any = _missing
+            for argument, variadic in _iter_callable_args(argument_types):
+                if variadic:
+                    variadic_type = argument
+                else:
+                    num_expected_args += 1
+
+            # A TypeVarTuple or *tuple[Any, ...] stands for any number of arguments that
+            # suits the callable, while *tuple[X, ...] requires it to accept them all
+            is_flexible = variadic_type is Any
+            expected = str(num_expected_args)
+            if variadic_type is not _missing:
+                expected = f"at least {expected}"
+
+            if num_mandatory_pos_args > num_expected_args and not is_flexible:
                 raise TypeCheckError(
                     f"has too many mandatory positional arguments in its declaration; "
-                    f"expected {len(argument_types)} but {num_mandatory_pos_args} "
+                    f"expected {expected} but {num_mandatory_pos_args} "
                     f"mandatory positional argument(s) declared"
                 )
-            elif not has_varargs and num_positional_args < len(argument_types):
-                raise TypeCheckError(
-                    f"has too few arguments in its declaration; expected "
-                    f"{len(argument_types)} but {num_positional_args} argument(s) "
-                    f"declared"
-                )
+            elif not has_varargs:
+                if num_positional_args < num_expected_args:
+                    raise TypeCheckError(
+                        f"has too few arguments in its declaration; expected "
+                        f"{expected} but {num_positional_args} argument(s) "
+                        f"declared"
+                    )
+                elif variadic_type is not _missing and not is_flexible:
+                    raise TypeCheckError(
+                        "should accept variable positional arguments but doesn't"
+                    )
 
         if check_annotations:
             from ._compat import check_callable_annotations
@@ -789,7 +811,38 @@ def check_set(  # noqa: C901
                 raise
 
 
-def _get_unpacked_tuple_args(param: Any) -> tuple[Any, ...] | None:
+def _iter_callable_args(
+    arguments: list[Any],
+) -> collections.abc.Iterator[tuple[Any, bool]]:
+    # Keep ancestors local to each branch. The same pack can be used twice.
+    pending: list[tuple[Any, dict[Any, Any]]] = [
+        (arg, {}) for arg in reversed(arguments)
+    ]
+    while pending:
+        arg, aliases = pending.pop()
+        unpacked = _get_unpacked_tuple_args(arg, aliases)
+        if unpacked is None:
+            yield arg, False
+        elif unpacked and unpacked[-1] is Ellipsis:
+            yield unpacked[0], True
+        else:
+            pending.extend((child, aliases.copy()) for child in reversed(unpacked))
+
+
+def _pack_size(annotation: Any) -> int:
+    # Count the supplied arguments only, without expanding alias definitions.
+    size = 0
+    pending = [annotation]
+    while pending:
+        size += 1
+        pending.extend(get_args(pending.pop()))
+
+    return size
+
+
+def _get_unpacked_tuple_args(
+    param: Any, aliases: dict[Any, Any] | None = None
+) -> tuple[Any, ...] | None:
     """
     Return the type arguments of an unpacked tuple (``*tuple[str, ...]`` or
     ``Unpack[tuple[str, ...]]``), or ``None`` if ``param`` is not one.
@@ -805,11 +858,29 @@ def _get_unpacked_tuple_args(param: Any) -> tuple[Any, ...] | None:
         origin is typing_extensions.Unpack or origin is getattr(typing, "Unpack", None)
     ):
         inner = get_args(param)[0]
-        while type(inner) in type_alias_types or get_origin(inner) is Annotated:
-            if type(inner) in type_alias_types:
-                inner = inner.__value__
-            else:
-                inner = inner.__origin__
+        if aliases is None:
+            aliases = {}
+
+        while True:
+            origin = get_origin(inner)
+            if origin is Annotated:
+                inner = get_args(inner)[0]
+                continue
+
+            alias = origin if type(origin) in type_alias_types else inner
+            if type(alias) not in type_alias_types:
+                break
+            # A nested wrapper such as Identity[Identity[Pair[int]]] consumes
+            # arguments. Repeating an alias without shrinking is a cycle.
+            if alias in aliases and _pack_size(inner) >= _pack_size(aliases[alias]):
+                raise TypeCheckError("cannot unpack a recursive type alias")
+
+            aliases[alias] = inner
+            inner = (
+                substitute_type_alias_args(alias, get_args(inner))
+                if alias is origin
+                else alias.__value__
+            )
 
         if inner is not Tuple and get_origin(inner) in (tuple, Tuple):
             # On Python 3.10, get_args(tuple[()]) returns ((),) rather than ()
