@@ -491,6 +491,46 @@ def _generic_field_bindings(
     return fields, local
 
 
+def _typed_dict_field(
+    cls: Any, key: str, bindings: dict[Any, Any], memo: TypeCheckMemo
+) -> tuple[Any, bool, bool]:
+    annotation = cls.__annotations__[key]
+    required = key in cls.__required_keys__
+    readonly = key in getattr(cls, "__readonly_keys__", ())
+    # Strip the NotRequired/Required/ReadOnly qualifiers (in any nesting
+    # order) so the underlying type is actually checked. ReadOnly (PEP 705)
+    # was previously left wrapped, which silently skipped type checking.
+    # The qualifiers may also be wrapped in Annotated, so its metadata is
+    # collected along the way and put back on the underlying type. String
+    # annotations can show up at any level, so they're evaluated in the loop.
+    metadata: tuple[Any, ...] = ()
+    while True:
+        if isinstance(annotation, ForwardRef):
+            annotation = evaluate_forwardref(annotation, memo)
+            continue
+
+        origin = get_origin(annotation)
+        if origin is Annotated:
+            annotation, *extras = get_args(annotation)
+            metadata = (*extras, *metadata)
+        elif origin is NotRequired:
+            required = False
+            annotation = get_args(annotation)[0]
+        elif origin is Required:
+            required = True
+            annotation = get_args(annotation)[0]
+        elif origin is ReadOnly:
+            readonly = True
+            annotation = get_args(annotation)[0]
+        else:
+            break
+
+    if metadata and annotation is not Any and annotation is not SubclassableAny:
+        annotation = Annotated[(annotation, *metadata)]
+
+    return _substitute_type_parameters(annotation, bindings), required, readonly
+
+
 def check_typed_dict(  # noqa: C901
     value: Any,
     origin_type: Any,
@@ -554,42 +594,15 @@ def check_typed_dict(  # noqa: C901
                 exc.append_path_element(f"value of key {key!r}")
                 raise
 
-    # Detect NotRequired fields which are hidden by get_type_hints()
     type_hints: dict[str, type] = {}
-    for key, annotation in origin_type.__annotations__.items():
-        # Strip the NotRequired/Required/ReadOnly qualifiers (in any nesting
-        # order) so the underlying type is actually checked. ReadOnly (PEP 705)
-        # was previously left wrapped, which silently skipped type checking.
-        # The qualifiers may also be wrapped in Annotated, so its metadata is
-        # collected along the way and put back on the underlying type. String
-        # annotations can show up at any level, so they're evaluated in the loop.
-        metadata: tuple[Any, ...] = ()
-        while True:
-            if isinstance(annotation, ForwardRef):
-                annotation = evaluate_forwardref(annotation, memo)
-                continue
-
-            origin = get_origin(annotation)
-            if origin is Annotated:
-                annotation, *extras = get_args(annotation)
-                metadata = (*extras, *metadata)
-            elif origin is NotRequired:
-                required_keys.discard(key)
-                annotation = get_args(annotation)[0]
-            elif origin is Required:
-                required_keys.add(key)
-                annotation = get_args(annotation)[0]
-            elif origin is ReadOnly:
-                annotation = get_args(annotation)[0]
-            else:
-                break
-
-        if metadata and annotation is not Any and annotation is not SubclassableAny:
-            annotation = Annotated[(annotation, *metadata)]
-
-        type_hints[key] = _substitute_type_parameters(
-            annotation, field_bindings.get(key, {})
+    for key in origin_type.__annotations__:
+        type_hints[key], required, _ = _typed_dict_field(
+            origin_type, key, field_bindings.get(key, {}), memo
         )
+        if required:
+            required_keys.add(key)
+        else:
+            required_keys.discard(key)
 
     if missing_keys := required_keys - existing_keys:
         keys_formatted = ", ".join(f'"{key}"' for key in sorted(missing_keys, key=repr))
@@ -944,6 +957,36 @@ def check_uniontype(
     raise TypeCheckError(f"did not match any element in the union:\n{formatted_errors}")
 
 
+def _matches_typed_dict_class(value: Any, expected: Any, memo: TypeCheckMemo) -> bool:
+    if value is expected:
+        return True
+
+    actual_cls = get_origin(value) or value
+    expected_cls = get_origin(expected) or expected
+    if not is_typeddict(actual_cls):
+        return False
+
+    actual_fields, _ = _generic_field_bindings(actual_cls, get_args(value), memo)
+    expected_fields, _ = _generic_field_bindings(expected_cls, get_args(expected), memo)
+    for key in expected_cls.__annotations__:
+        if key not in actual_cls.__annotations__:
+            return False
+
+        actual_type, required, readonly = _typed_dict_field(
+            actual_cls, key, actual_fields.get(key, {}), memo
+        )
+        expected_type, needed, frozen = _typed_dict_field(
+            expected_cls, key, expected_fields.get(key, {}), memo
+        )
+        # A writable key may be updated or, when optional, deleted by the caller.
+        if actual_type != expected_type or (needed and not required):
+            return False
+        if not frozen and (readonly or required != needed):
+            return False
+
+    return True
+
+
 def check_class(  # noqa: C901
     value: Any,
     origin_type: Any,
@@ -994,15 +1037,8 @@ def check_class(  # noqa: C901
         check_protocol(value, expected_class, (), memo)
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
-    elif is_typeddict(expected_class):
-        # A TypedDict can't be used with issubclass(), so compare the declared keys
-        if value is not expected_class and not (
-            is_typeddict(value)
-            and all(
-                value.__annotations__.get(key) == annotation
-                for key, annotation in expected_class.__annotations__.items()
-            )
-        ):
+    elif is_typeddict(get_origin(expected_class) or expected_class):
+        if not _matches_typed_dict_class(value, expected_class, memo):
             raise TypeCheckError(
                 f"is not a subclass of {qualified_name(expected_class)}"
             )

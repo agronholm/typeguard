@@ -64,6 +64,17 @@ class Extended(Row[int], Generic[T]):
     label: T
 
 
+def test_typed_dict_class_bindings() -> None:
+    check_type(Row[int], type[Row[int]])
+    check_type(Child, type[Row[int]])
+    check_type(Both, type[Other[str]])
+    check_type(Batch[int], type[Row[list[int]]])
+    with pytest.raises(TypeCheckError, match="not a subclass"):
+        check_type(Child, type[Row[str]])
+    with pytest.raises(TypeCheckError, match="not a subclass"):
+        check_type(Row[int], type[Row[str]])
+
+
 class Deferred(NamedTuple, Generic[T]):
     value: "T"
 
