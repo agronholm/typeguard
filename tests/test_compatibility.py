@@ -29,7 +29,14 @@ from typing import (
 )
 
 import pytest
-from typing_extensions import Never, TypeAliasType
+from typing_extensions import (
+    Never,
+    NotRequired,
+    ReadOnly,
+    Required,
+    TypeAliasType,
+    TypedDict,
+)
 
 from typeguard import functions_compatible, is_type_compatible
 
@@ -329,3 +336,155 @@ def test_constructor_and_callable_instance_annotations() -> None:
     assert is_type_compatible(type[Sub], Callable[..., Target], strict=True)
     assert not is_type_compatible(type[Sub], Callable[[], Target], strict=True)
     assert not is_type_compatible(Factory[str], Callable[[], str], strict=True)
+
+
+class UserInfo(TypedDict):
+    name: ReadOnly[str]
+    age: int
+
+
+class DetailedUserInfo(UserInfo):
+    email: str
+
+
+class Labels(TypedDict, total=False):
+    label: ReadOnly[str]
+
+
+class OptionalAge(TypedDict):
+    age: NotRequired[int]
+
+
+class MutableAge(TypedDict, total=False):
+    age: int
+
+
+class RequiredAge(TypedDict):
+    age: int
+
+
+class GenericItem(TypedDict, Generic[T]):
+    item: T
+
+
+class DuplicateUser(TypedDict):
+    name: ReadOnly[Annotated[str, "display"]]
+    age: int
+
+
+class AgeObject(TypedDict):
+    age: ReadOnly[object]
+
+
+class MutableAgeObject(TypedDict):
+    age: object
+
+
+class EmptyInfo(TypedDict):
+    pass
+
+
+class ClosedInfo(TypedDict, closed=True):
+    pass
+
+
+class ClosedPerson(TypedDict, closed=True):
+    age: int
+
+
+class ExtraNames(TypedDict, extra_items=ReadOnly[str]):
+    pass
+
+
+class ExtraValues(TypedDict, extra_items=ReadOnly[object]):
+    pass
+
+
+class ExtraNumbers(TypedDict, extra_items=int):
+    pass
+
+
+class ExtraStrings(TypedDict, extra_items=str):
+    pass
+
+
+class GenericExtra(TypedDict, Generic[T], extra_items=ReadOnly[T]):
+    pass
+
+
+class DeferredExtra(TypedDict, extra_items="ReadOnly[str]"):
+    pass
+
+
+class NoValues(TypedDict, extra_items=Never):
+    pass
+
+
+class StringItem(GenericItem[str]):
+    pass
+
+
+@pytest.mark.parametrize(
+    "source,target,expected",
+    [
+        (DetailedUserInfo, UserInfo, True),
+        (UserInfo, DetailedUserInfo, False),
+        (UserInfo, DuplicateUser, True),
+        (RequiredAge, AgeObject, True),
+        (RequiredAge, MutableAgeObject, False),
+        (AgeObject, RequiredAge, False),
+        (OptionalAge, RequiredAge, False),
+        (RequiredAge, OptionalAge, False),
+        (OptionalAge, MutableAge, True),
+        (EmptyInfo, Labels, False),
+        (ClosedInfo, Labels, True),
+        (ClosedInfo, OptionalAge, False),
+        (EmptyInfo, ClosedInfo, False),
+        (ClosedPerson, ClosedInfo, False),
+        (NoValues, ClosedInfo, True),
+        (ClosedPerson, EmptyInfo, True),
+        (ExtraValues, Labels, False),
+        (ExtraNames, Labels, True),
+        (ExtraNumbers, OptionalAge, True),
+        (ExtraNumbers, RequiredAge, False),
+        (ExtraStrings, ExtraNumbers, False),
+        (ClosedInfo, ExtraNumbers, False),
+        (ExtraNames, ExtraStrings, False),
+        (ExtraStrings, ExtraNames, True),
+        (ExtraNumbers, ExtraValues, True),
+        (ExtraNumbers, ExtraNames, False),
+        (ClosedPerson, ExtraNames, False),
+        (DeferredExtra, ExtraNames, True),
+        (GenericExtra[str], Labels, True),
+        (GenericExtra[int], Labels, False),
+        (StringItem, GenericItem[str], True),
+        (StringItem, GenericItem[int], False),
+        (EmptyInfo, OptionalAge, False),
+        (GenericItem[int], GenericItem[int], True),
+        (GenericItem[str], GenericItem[int], False),
+        (dict[str, int], RequiredAge, False),
+        (int, RequiredAge, False),
+        (Iterable[DetailedUserInfo], Iterable[UserInfo], True),
+    ],
+)
+def test_typeddict_compatibility(source: Any, target: Any, expected: bool) -> None:
+    assert is_type_compatible(source, target) is expected
+
+
+def test_typeddict_compatibility_unresolved() -> None:
+    class unresolved(TypedDict):
+        value: UndefinedValue  # noqa: F821
+
+    with pytest.raises(TypeError, match="expected a resolved type annotation"):
+        is_type_compatible(unresolved, RequiredAge)
+
+
+def test_typeddict_compatibility_readonly_and_required() -> None:
+    class ExplicitRequired(TypedDict, total=False):
+        label: Required[ReadOnly[int]]
+
+    class ReadLabel(TypedDict):
+        label: ReadOnly[str]
+
+    assert not is_type_compatible(ExplicitRequired, ReadLabel)
+    assert not is_type_compatible(EmptyInfo, ExplicitRequired)
