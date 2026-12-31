@@ -38,6 +38,7 @@ class CollectionCheckStrategy(Enum):
     * ``Collection``
     * ``Counter``
     * ``defaultdict``
+    * ``Deque``
     * ``Dict``
     * ``ItemsView``
     * ``KeysView``
@@ -92,8 +93,10 @@ class TypeCheckConfiguration:
     .. attribute:: collection_check_strategy
        :type: CollectionCheckStrategy
 
-         Specifies how thoroughly the contents of collections (list, dict, etc.) are
-         type checked.
+         Controls how many items of a collection are checked. The default only
+         checks the first item. Use ``ALL_ITEMS`` to check every item. The global
+         setting affects instrumented functions. For direct :func:`.check_type`
+         calls, pass ``collection_check_strategy`` to the function itself.
 
          Default: ``FIRST_ITEM``
 
@@ -104,6 +107,25 @@ class TypeCheckConfiguration:
          is printed to ``sys.stderr`` after the instrumentation is done
 
          Default: ``False``
+
+    .. attribute:: warn_on_unchecked_types
+       :type: bool
+
+         If set to ``True``, typeguard emits an :class:`~.InstrumentationWarning` for
+         each type check it had to skip because the annotation refers to a name that is
+         only available during static type checking (typically something imported inside
+         an ``if TYPE_CHECKING:`` block)
+
+         Default: ``False``
+
+    .. attribute:: check_generic_bases
+       :type: bool
+
+         Resolve type variables in instance and class methods from concrete generic
+         base classes. Unbound and ambiguous variables keep their normal bound or
+         constraint checks.
+
+         Default: ``False``
     """
 
     forward_ref_policy: ForwardRefPolicy = ForwardRefPolicy.WARN
@@ -112,6 +134,8 @@ class TypeCheckConfiguration:
         CollectionCheckStrategy.FIRST_ITEM
     )
     debug_instrumentation: bool = False
+    warn_on_unchecked_types: bool = False
+    check_generic_bases: bool = False
 
 
 global_config = TypeCheckConfiguration()

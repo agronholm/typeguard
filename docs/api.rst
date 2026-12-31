@@ -12,6 +12,14 @@ Type checking
 
 .. autofunction:: check_type
 
+.. autofunction:: is_type_compatible
+
+.. autofunction:: functions_compatible
+
+.. autoclass:: CheckSignature
+
+.. autoclass:: NoBool
+
 .. autodecorator:: typechecked
 
 Import hook
@@ -66,6 +74,8 @@ Type check suppression
 ----------------------
 
 .. autodecorator:: typeguard_ignore
+
+.. autofunction:: check_mock_specs
 
 .. autofunction:: suppress_type_checks
 

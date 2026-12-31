@@ -37,11 +37,20 @@ for Linux and macOS; on Windows you need ``venv\Scripts\activate`` instead)::
 
     python -m venv venv
     source venv/bin/activate
-    pip install -e .[test]
+    python -m pip install "tox >= 4.22"
+    tox -e py312
 
-Now you can just run pytest_::
+Use the environment for your Python version. Plain ``tox`` runs all available
+interpreters. The default environments run the tests, validate the README,
+check formatting and lint with Ruff, check types with mypy on CPython, and
+measure coverage. To run pytest_ directly with the same plugins, use pip 25.1
+or later::
 
-    pytest
+    python -m pip install -e . --group test --group check --group type --group cover --group enabler
+    python -m pytest
+
+Keep ``origin/main`` up to date and run ``tox -e diffcov`` to require coverage
+on changed source lines. The report is written to ``diffcov.html``.
 
 Building the documentation
 --------------------------

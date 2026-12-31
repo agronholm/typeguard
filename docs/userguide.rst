@@ -21,7 +21,7 @@ external sources::
     import json
     from typing import List, TypedDict
 
-    from typeguard import check_type
+    from typeguard import CollectionCheckStrategy, check_type
 
     # Example contents of "people.json":
     # [
@@ -34,11 +34,32 @@ external sources::
         phone: str
         address: str
 
-     with open("people.json") as f:
-        people = check_type(json.load(f), List[Person])
+    with open("people.json") as f:
+        people = check_type(
+            json.load(f),
+            List[Person],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        )
 
 With this code, static type checkers will recognize the type of ``people`` to be
-``List[Person]``.
+``List[Person]``. The explicit strategy checks every person in the list. By
+default, Typeguard checks only the first item of a list, so an invalid value later
+in the list can go unnoticed.
+
+To check every item on repeated calls, bind the strategy with :func:`functools.partial`::
+
+    from functools import partial
+
+    from typeguard import CollectionCheckStrategy, check_type
+
+    check_all = partial(
+        check_type, collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS
+    )
+    check_all([1, "bad"], list[int])  # Raises TypeCheckError for item 1
+
+Setting ``typeguard.config.collection_check_strategy`` affects instrumented functions
+but has no effect on direct :func:`check_type` calls. Checking every item can take
+longer for large collections.
 
 By default, the error message only mentions the type of the value that failed the
 check (like ``int is not an instance of str``). If you're checking several values in a
@@ -49,6 +70,164 @@ row, you can pass ``argname`` to make it clear which one failed::
     for key, expected_type in expected_types.items():
         # Raises TypeCheckError: settings['timeout'] (str) is not an instance of int
         check_type(settings[key], expected_type, argname=f"settings[{key!r}]")
+
+Returning a fallback from a failed check
+----------------------------------------
+
+By default, :func:`check_type` ignores the return value of a failure callback and
+returns the original object if the callback completes normally. To use the callback
+result as a fallback, pass ``return_callback_result=True``::
+
+    from typeguard import check_type
+
+    result = check_type(
+        "invalid",
+        int,
+        typecheck_fail_callback=lambda exc, memo: 0,
+        return_callback_result=True,
+    )
+    assert result == 0
+
+The fallback is returned as supplied, even if it is ``None``. It is not type checked.
+Successful or suppressed checks return the original value. Exceptions raised by
+the callback propagate as usual. This option only applies to direct calls to
+:func:`check_type`.
+
+Excluding booleans from numeric values
+---------------------------------------
+
+Python treats ``bool`` as a subclass of ``int``. Typeguard accepts booleans for
+``int``, ``float`` and ``complex`` by default. To reject booleans for a particular
+value, mark that numeric annotation with :class:`NoBool`::
+
+    from typing import Annotated
+
+    from typeguard import NoBool, check_type
+
+    Count = Annotated[int, NoBool]
+    check_type(0, Count)      # Accepted
+    check_type(False, Count)  # Raises TypeCheckError
+
+The same annotation works with :func:`@typechecked <typechecked>`. To check the
+elements of a list, annotate the element type (``list[Count]``). The marker does
+not change static typing. For example, an integer still satisfies
+``Annotated[float, NoBool]``.
+
+Comparing annotations and function pipelines
+--------------------------------------------
+
+Use :func:`is_type_compatible` when you know the types but do not yet have
+a value. Argument order matters. The first type is what you can supply and
+the second is what the receiver accepts::
+
+    from collections.abc import Sequence
+
+    from typeguard import is_type_compatible
+
+    assert is_type_compatible(list[bool], Sequence[int])
+    assert not is_type_compatible(list[bool], list[int])
+
+A read-only sequence of integers can expose booleans. A mutable list of
+integers would allow a caller to insert an integer into a list of booleans.
+
+For a pipeline, :func:`functions_compatible` checks whether a consumer can
+take its producer's result as its only positional argument::
+
+    from typing import Any
+
+    from typeguard import functions_compatible
+
+    def produce(x: int) -> list[int]:
+        return [x]
+
+    def consume(items: list[int]) -> Any:
+        return items
+
+    assert functions_compatible(produce, consume)
+    assert functions_compatible(consume, produce)
+    assert not functions_compatible(consume, produce, strict=True)
+
+By default, an unknown type such as ``Any`` is compatible in either direction.
+With ``strict=True``, an unknown result cannot guarantee a more specific
+input. Missing annotations are treated as ``Any``. An async producer
+supplies a coroutine, since the pipeline does not await its result.
+For a ``functools.partial``, the remaining parameters determine the
+call shape and the underlying function supplies the annotations. A
+constructor type such as ``type[Widget]`` specifies its result but does
+not describe which arguments the constructor accepts.
+
+Use trusted functions only. Resolving their annotations may execute annotation
+expressions. These helpers compare resolved forms including unions, literals
+and common generic collections. They do not perform overload resolution,
+infer relationships between separate uses of a type variable, or implement
+arbitrary generic inheritance mappings. Recursive annotations and comparisons
+deeper than 64 levels raise :exc:`TypeError`. Unresolved annotations may raise
+:exc:`NameError` or :exc:`TypeError`. Keep using :func:`check_type` to validate
+actual values.
+
+
+Checking callable annotations
+-----------------------------
+
+A normal ``Callable`` check verifies the call shape. To check the annotations
+as well, add :class:`CheckSignature` to an :class:`~typing.Annotated` type::
+
+    from collections.abc import Callable
+    from typing import Annotated
+
+    from typeguard import CheckSignature, check_type
+
+    def render(number: float) -> str:
+        return str(number)
+
+    Formatter = Annotated[Callable[[int], str], CheckSignature]
+    check_type(render, Formatter)
+
+Here the callable must accept every allowed input and its result must fit the
+requested return type. Optional extra arguments may be omitted. An ellipsis
+in the callable type leaves the arguments unchecked, and an ``Any`` result
+leaves the return annotation unchecked.
+
+The marker requires an inspectable signature with annotations for the checked
+positions. It accepts resolved annotations and simple names in strings.
+Compound strings such as ``"list[int]"`` are left unevaluated and cause
+:exc:`TypeCheckError` when required. For an async callable, describe its
+coroutine result including the value produced by awaiting it. Inspect
+only trusted callables, as reading a signature can evaluate deferred
+Python annotations.
+
+
+Checking mock specifications
+----------------------------
+
+Use :func:`check_mock_specs` to validate the specification of a mock, including
+mocks nested inside containers or passed to a decorated function::
+
+    from unittest.mock import Mock
+    from typeguard import check_mock_specs, check_type
+
+    with check_mock_specs():
+        check_type((Mock(spec=int),), tuple[int])  # passes
+        check_type(Mock(), str)  # no specification to check
+        check_type(Mock(spec=int), str)  # raises TypeCheckError
+
+Standard library mocks expose the specification class through
+``__class__``. For another mock library, supply a mapping from the actual
+mock class to a function that returns its specification class or ``None``
+when the mock has no specification. For example, if your ``Stub`` objects
+store that information in ``spec``::
+
+    with check_mock_specs({Stub: lambda mock: mock.spec}):
+        check_type(Stub(int), int)
+
+Specifications are compared as types with :func:`is_type_compatible`.
+With ``check_generic_bases=True``, a concrete subclass binding such as
+``Box[int]`` also applies to mock arguments, including in generated
+dataclass initializers. A spec does not describe the contents of a mocked
+container or the return value of a mock. The setting is local to the
+current context. Leaving a nested block restores the previous extractors,
+even after an exception.
+
 
 Using the decorator
 -------------------
@@ -66,11 +245,14 @@ classes, in which case all the contained methods are instrumented::
 
     @typechecked
     class SomeClass:
-        # All type annotated methods (including static and class methods and properties)
-        # are type checked.
-        # Does not apply to inner classes!
-        def method(x: int) -> int:
+        # Type checking also applies to static methods, class methods and
+        # properties, but does not extend to inner classes.
+        def method(self, x: int) -> int:
             ...
+
+The class decorator also checks methods defined with :func:`functools.cached_property`
+and :class:`functools.partialmethod`. It leaves subclasses of these two descriptors
+unchanged to preserve their custom initialization and state.
 
 The decorator instruments functions by fetching the source code, parsing it to an
 abstract syntax tree using :func:`ast.parse`, modifying it to add type checking, and
@@ -122,6 +304,68 @@ Here's how to use them::
    object using the garbage collector, and when a nested function is running, its function object
    may no longer be around anymore, as it is only bound to the closure of the enclosing function.
    For this reason, it is recommended to use ``@typechecked`` instead for nested functions.
+
+Checking dataclass initializers
+-------------------------------
+
+Use ``check_dataclass_init=True`` above ``@dataclass`` to check the arguments
+of a generated initializer. For example::
+
+    from dataclasses import dataclass
+
+    from typeguard import typechecked
+
+    @typechecked(check_dataclass_init=True)
+    @dataclass
+    class Product:
+        name: str
+        quantity: int = 1
+
+    Product("tea")     # Accepted
+    Product("tea", 2)  # Accepted
+    Product("tea", "two")  # Raises TypeCheckError
+
+The option is off by default. Explicit arguments and ordinary defaults are
+checked before initialization, including ``InitVar`` arguments. When a field
+uses a default factory and the caller omits it, its value is checked **after**
+initialization, including ``__post_init__``. Any side effects have already
+happened at this point. Each factory still runs only once.
+
+This requires a generated initializer. Decorate handwritten initializers with
+``@typechecked`` directly. The option does not monitor later assignments or
+fields excluded from the initializer.
+
+
+Checking generic base classes
+-----------------------------
+
+A subclass can bind a type variable to a concrete type. To check that binding
+in an inherited method, enable ``check_generic_bases`` on the base class or
+on individual methods::
+
+    from typing import Generic, TypeVar
+
+    from typeguard import typechecked
+
+    T = TypeVar("T")
+
+    class Box(Generic[T]):
+        @typechecked(check_generic_bases=True)
+        def __init__(self, value: T) -> None:
+            self.value = value
+
+    class IntBox(Box[int]):
+        pass
+
+    IntBox(1)    # Accepted
+    IntBox("x")  # Raises TypeCheckError
+
+The option is off by default. If you're using the pytest plugin, you can pass
+the ``--typeguard-check-generic-bases`` flag to enable it for instrumented
+packages. It uses concrete types in the bases of the actual subclass.
+Instantiating ``Box[int]`` directly does not make the type argument available during initialization. Unresolved or conflicting bindings
+retain the ordinary bound and constraint checks.
+
 
 Using the import hook
 ---------------------
@@ -183,11 +427,36 @@ annotations, undoing any quotations in them (and the effects of
 variables containing forward references, or type aliases likewise containing forward
 references.
 
+Quoted references inside ``Callable`` annotations stay quoted during instrumentation.
+Callable checks inspect the signature's shape, so the referenced types can be defined later.
+
 To facilitate the use of types only available to static type checkers, Typeguard
-recognizes module-level imports guarded by ``if typing.TYPE_CHECKING:`` or
-``if TYPE_CHECKING:`` (add the appropriate :mod:`typing` imports). Imports made within
-such blocks on the module level will be replaced in calls to internal type checking
-functions with :data:`~typing.Any`.
+recognizes module-level ``if typing.TYPE_CHECKING:`` or ``if TYPE_CHECKING:`` blocks
+(with :data:`~typing.TYPE_CHECKING` imported from :mod:`typing` or
+``typing_extensions``). Names imported or defined within such blocks on the module
+level will be replaced in calls to internal type checking functions with
+:data:`~typing.Any`, unless also bound unconditionally at module level (including in
+the ``else`` branch).
+
+To use those types at runtime, you can opt in for specific packages when
+installing the import hook::
+
+    from typeguard import install_import_hook
+
+    with install_import_hook("myapp", include_type_checking=True):
+        import myapp
+
+This runs the body of direct module-level ``if TYPE_CHECKING`` or
+``if typing.TYPE_CHECKING`` statements instead of their ``else`` branches.
+Explicit imports from ``typing`` and ``typing_extensions`` may use aliases.
+The flag itself stays false. Nested or compound conditions and modules already
+imported are unaffected. This mode compiles the source without reading or
+writing a bytecode cache.
+
+.. warning::
+    Use this only for trusted packages. The entire selected branch runs,
+    including side effects, and imports may encounter missing dependencies
+    or circular references. Install any dependencies the package needs first.
 
 Using the pytest plugin
 -----------------------
@@ -256,7 +525,7 @@ For example, the following snippet will only import the decorator during a pytes
         from typing import TypeVar
         _T = TypeVar("_T")
 
-        def typechecked(target: _T, **kwargs) -> _T:
+        def typechecked(target: _T | None = None, **kwargs) -> _T:
             return target if target else typechecked
 
 .. _pytest: https://docs.pytest.org/
@@ -280,8 +549,15 @@ skip the checks::
     def my_suppressed_function(x: int) -> None:
         ...
 
-Suppression state is tracked globally. Suppression ends only when all the context
-managers have exited and all calls to decorated functions have returned.
+Suppression applies to the current execution context. Nested scopes restore the
+previous state on exit, including when an exception is raised. Other running
+tasks keep their own state. A new asyncio task normally inherits a copy of the
+context at creation, so a task created inside a suppressed scope inherits that
+suppression even if it runs after the scope exits.
+
+For a decorated coroutine, checks are suppressed while it runs, including across
+awaits. A decorated generator or asynchronous generator suppresses checks while
+it runs a step, including cleanup. Checks in the caller resume between yields.
 
 Permanently suppressing type checks for selected functions
 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -309,13 +585,15 @@ when the containing module is instrumented by the import hook::
 Suppressing the ``@typechecked`` decorator in production
 --------------------------------------------------------
 
-If you're using the :func:`@typechecked <typechecked>` decorator to gradually introduce
-run-time type checks to your code base, you can disable the checks in production by
-running Python in optimized mode (as opposed to debug mode which is the default mode).
-You can do this by either starting Python with the ``-O`` or ``-OO`` option, or by
-setting the PYTHONOPTIMIZE_ environment variable. This will cause
-:func:`@typechecked <typechecked>` to become a no-op when the import hook is not being
-used to instrument the code.
+To disable :func:`@typechecked <typechecked>` without turning off Python assertions,
+set the environment variable ``TYPEGUARD_DISABLE=1`` before importing the decorated
+code. Only the exact value ``1`` disables the decorator. Empty values, ``0`` and
+``false`` leave it enabled. Changing this variable does not affect functions or
+classes that have already been decorated.
+
+Running Python in optimized mode (``-O``, ``-OO`` or the PYTHONOPTIMIZE_ environment
+variable) also disables the decorator, regardless of ``TYPEGUARD_DISABLE``.
+Neither setting disables :func:`check_type` or instrumentation by the import hook.
 
 .. _PYTHONOPTIMIZE: https://docs.python.org/3/using/cmdline.html#envvar-PYTHONOPTIMIZE
 
@@ -329,3 +607,20 @@ which you can check to find the reason for the unexpected behavior.
 
 If you're using the pytest plugin, you can also pass the
 ``--typeguard-debug-instrumentation`` and ``-s`` flags together for the same effect.
+
+Warning about unchecked types
+-----------------------------
+
+Typeguard cannot check annotations that refer to names which are only available during
+static type checking (typically something imported inside an ``if TYPE_CHECKING:``
+block). When this happens, the corresponding type check is silently omitted from the
+instrumented code.
+
+If you want to be told about these skipped checks, set the
+``typeguard.config.warn_on_unchecked_types`` flag to ``True``. Typeguard will then emit
+an :class:`~.InstrumentationWarning` for each such skipped check, which helps explain
+why a value you expected to be checked was left unchecked. This option is disabled by
+default and is independent of ``debug_instrumentation``.
+
+If you're using the pytest plugin, you can pass the
+``--typeguard-warn-on-unchecked-types`` flag for the same effect.
