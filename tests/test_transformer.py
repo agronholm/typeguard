@@ -1,10 +1,59 @@
+import ast
+import json
 import sys
 from ast import parse, unparse
-from textwrap import dedent
+from pathlib import Path
+from textwrap import dedent, indent
+from unittest.mock import patch
 
+import coverage
 import pytest
 
-from typeguard._transformer import TypeguardTransformer
+from typeguard import InstrumentationWarning, TypeCheckError
+from typeguard._transformer import (
+    TypeguardTransformer,
+    collect_all_names,
+    collect_module_names,
+)
+
+
+def test_forward_reference_names() -> None:
+    node = parse(
+        """
+'TypeCheckMemo'
+'None'
+'del'
+'not valid!'
+'list[mod.Item] | Other'
+'\N{KELVIN SIGN}lass'
+
+def f(x: 'TypeCheckMemo') -> 'dict[str, Value]':
+    pass
+"""
+    )
+    func = node.body[-1]
+    assert isinstance(func, ast.FunctionDef)
+    with patch.object(ast, "parse", wraps=parse) as parser:
+        assert collect_module_names(node) == {
+            "TypeCheckMemo",
+            "list",
+            "mod",
+            "Other",
+            "Klass",
+            "f",
+        }
+        assert collect_all_names(func) == {
+            "f",
+            "x",
+            "TypeCheckMemo",
+            "dict",
+            "str",
+            "Value",
+        }
+
+    # A module can contain thousands of plain words. Only parse expressions
+    # and non-ASCII identifiers, which are normalized by the Python parser.
+    assert "TypeCheckMemo" not in [call.args[0] for call in parser.call_args_list]
 
 
 def test_arguments_only() -> None:
@@ -27,6 +76,58 @@ def test_arguments_only() -> None:
             def foo(x: int) -> None:
                 memo = TypeCheckMemo(globals(), locals())
                 check_argument_types_internal('foo', {'x': (x, int)}, memo)
+        """
+        ).strip()
+    )
+
+
+def test_injected_import_aliased_when_function_binds_name() -> None:
+    # Regression test for #618: in import-hook mode the injected imports live
+    # at module level but are referenced from inside functions, so a name a
+    # function binds locally must be aliased instead of colliding with them.
+    node = parse(
+        dedent(
+            """
+            from typeguard import typechecked
+
+            @typechecked
+            def foo(x: int) -> int:
+                TypeCheckMemo = 5
+                return x
+
+            @typechecked
+            def bar(x: int) -> int:
+                try:
+                    raise ValueError
+                except ValueError as TypeCheckMemo:
+                    pass
+                return x
+            """
+        )
+    )
+    TypeguardTransformer().visit(node)
+    assert (
+        unparse(node)
+        == dedent(
+            """
+            from typeguard import TypeCheckMemo as TypeCheckMemo_
+            from typeguard._functions import check_argument_types_internal, check_return_type_internal
+            from typeguard import typechecked
+
+            def foo(x: int) -> int:
+                memo = TypeCheckMemo_(globals(), locals())
+                check_argument_types_internal('foo', {'x': (x, int)}, memo)
+                TypeCheckMemo = 5
+                return check_return_type_internal('foo', x, int, memo)
+
+            def bar(x: int) -> int:
+                memo = TypeCheckMemo_(globals(), locals())
+                check_argument_types_internal('bar', {'x': (x, int)}, memo)
+                try:
+                    raise ValueError
+                except ValueError as TypeCheckMemo:
+                    pass
+                return check_return_type_internal('bar', x, int, memo)
         """
         ).strip()
     )
@@ -554,6 +655,102 @@ check_return_type_internal
     )
 
 
+def test_method_target_drops_sibling_definitions() -> None:
+    # Only the target is extracted from the compiled code, so siblings along the target
+    # path are left out of the transformed tree; class-level statements stay.
+    node = parse(
+        dedent(
+            """
+            class Foo:
+                attr = 1
+
+                def bar(self, x: int) -> int:
+                    return x
+
+                def foo(self, x: int) -> int:
+                    return x
+
+                class Nested:
+                    def foo(self, x: int) -> int:
+                        return x
+            """
+        )
+    )
+    TypeguardTransformer(["Foo", "foo"]).visit(node)
+    assert (
+        unparse(node)
+        == dedent(
+            """
+            class Foo:
+                attr = 1
+
+                def foo(self, x: int) -> int:
+                    from typeguard import TypeCheckMemo
+                    from typeguard._functions import check_argument_types_internal, \
+check_return_type_internal
+                    memo = TypeCheckMemo(globals(), locals(), self_type=self.__class__)
+                    check_argument_types_internal('Foo.foo', {'x': (x, int)}, memo)
+                    return check_return_type_internal('Foo.foo', x, int, memo)
+            """
+        ).strip()
+    )
+
+
+@pytest.mark.parametrize("inside_class", [True, False], ids=["class", "module"])
+def test_pruned_finally_remains_valid(inside_class: bool) -> None:
+    target = dedent(
+        """
+        class Foo:
+            def foo(self, x: int) -> int:
+                return x
+        """
+    )
+    block = dedent(
+        """
+        try:
+            pass
+        finally:
+            def sibling():
+                pass
+        """
+    )
+    node = parse(target + (indent(block, "    ") if inside_class else block))
+    TypeguardTransformer(["Foo", "foo"]).visit(node)
+    assert "sibling" not in unparse(node)
+    compile(node, "<transformed>", "exec")
+
+
+def test_method_target_keeps_definitions_sharing_its_name() -> None:
+    # A property's getter and setter share one name; the line number picks the target,
+    # so neither may be dropped as a sibling.
+    node = parse(
+        dedent(
+            """
+            class Foo:
+                @property
+                def x(self) -> int:
+                    return 1
+
+                @x.setter
+                def x(self, value: int) -> None:
+                    pass
+
+                def other(self) -> None:
+                    pass
+            """
+        )
+    )
+    setter = node.body[0].body[1]
+    transformer = TypeguardTransformer(["Foo", "x"], setter.decorator_list[0].lineno)
+    transformer.visit(node)
+    class_body = node.body[0].body
+    assert [(type(item).__name__, item.name) for item in class_body] == [
+        ("FunctionDef", "x"),
+        ("FunctionDef", "x"),
+    ]
+    assert transformer.target_node is setter
+
+
 def test_method_posonlyargs() -> None:
     node = parse(
         dedent(
@@ -701,7 +898,6 @@ def test_new_with_self() -> None:
             class Foo:
 
                 def __new__(cls) -> Self:
-                    Foo = cls
                     memo = TypeCheckMemo(globals(), locals(), self_type=cls)
                     return check_return_type_internal('Foo.__new__', super().__new__(cls), \
 Self, memo)
@@ -733,9 +929,9 @@ def test_new_with_explicit_class_name() -> None:
             class A:
 
                 def __new__(cls) -> 'A':
-                    A = cls
                     memo = TypeCheckMemo(globals(), locals(), self_type=cls)
-                    return check_return_type_internal('A.__new__', object.__new__(cls), A, memo)
+                    return check_return_type_internal('A.__new__', object.__new__(cls), \
+__class__, memo)
             """
         ).strip()
     )
@@ -818,9 +1014,6 @@ self_type=self.__class__)
 {'x': (x, int)}, memo)
                             return check_return_type_internal(\
 'wrapper.<locals>.Foo.Bar.method', x, int, memo)
-
-                        def method2(self, x: int) -> int:
-                            return x
             """
         ).strip()
     )
@@ -931,6 +1124,58 @@ class TestTypecheckingImport:
     Test that annotations imported conditionally on typing.TYPE_CHECKING are not used in
     run-time checks.
     """
+
+    def test_skipped_type_checks_recorded(self) -> None:
+        transformer = TypeguardTransformer()
+        transformer.visit(
+            parse(
+                dedent(
+                    """
+                    from typing import TYPE_CHECKING
+                    if TYPE_CHECKING:
+                        import typing
+                        from nonexistent import FooBar
+
+                    def foo(x: FooBar, y: typing.Collection) -> FooBar:
+                        return x
+
+                    def bar(x: list[FooBar]) -> int:
+                        return len(x)
+                    """
+                )
+            )
+        )
+        assert transformer.skipped_type_checks == {
+            ("FooBar", "foo"),
+            ("typing", "foo"),
+            ("FooBar", "bar"),
+        }
+
+    def test_warn_on_skipped_type_checks(self) -> None:
+        transformer = TypeguardTransformer()
+        transformer.visit(
+            parse(
+                dedent(
+                    """
+                    from typing import TYPE_CHECKING
+                    if TYPE_CHECKING:
+                        from nonexistent import FooBar
+
+                    def foo(x: FooBar) -> None:
+                        pass
+                    """
+                )
+            )
+        )
+        with pytest.warns(InstrumentationWarning) as warning_info:
+            transformer.warn_on_skipped_type_checks()
+
+        assert len(warning_info) == 1
+        assert str(warning_info[0].message) == (
+            "skipped type checking the annotation reference 'FooBar' in 'foo' because "
+            "'FooBar' is only available during static type checking (e.g. imported in "
+            "an 'if TYPE_CHECKING:' block)"
+        )
 
     def test_direct_references(self) -> None:
         node = parse(
@@ -1183,6 +1428,439 @@ typing.Collection, Sequence]:
                     pass
                 """
             ).strip()
+        )
+
+    @pytest.mark.parametrize(
+        "guard_import, guard_test",
+        [
+            ("import typing", "typing.TYPE_CHECKING"),
+            ("from typing_extensions import TYPE_CHECKING", "TYPE_CHECKING"),
+            ("import typing_extensions", "typing_extensions.TYPE_CHECKING"),
+        ],
+    )
+    def test_qualified_and_typing_extensions_guards(
+        self, guard_import: str, guard_test: str
+    ) -> None:
+        node = parse(
+            dedent(
+                f"""
+                {guard_import}
+                if {guard_test}:
+                    from nonexistent import FooBar
+
+                def foo(x: FooBar) -> FooBar:
+                    return x
+                """
+            )
+        )
+        TypeguardTransformer().visit(node)
+        assert (
+            unparse(node)
+            == dedent(
+                f"""
+                {guard_import}
+                if {guard_test}:
+                    from nonexistent import FooBar
+
+                def foo(x: FooBar) -> FooBar:
+                    return x
+                """
+            ).strip()
+        )
+
+    def test_classes_functions_and_assignments(self) -> None:
+        tuple_target = (
+            "Alias2, Alias3" if sys.version_info >= (3, 11) else "(Alias2, Alias3)"
+        )
+        node = parse(
+            dedent(
+                """
+                from typing import TYPE_CHECKING, TypeAlias, TypedDict
+                if TYPE_CHECKING:
+                    from nonexistent import *
+                    import xml.dom
+                    class Args(TypedDict):
+                        x: int
+
+                    def stub_fn() -> None:
+                        pass
+
+                    async def async_stub_fn() -> None:
+                        pass
+
+                    Alias1 = int
+                    Alias2, Alias3 = (str, bytes)
+                    Alias4: TypeAlias = float
+                    UnboundOnly: TypeAlias
+                    if (WalrusAlias := list):
+                        NestedAlias = dict
+
+                def foo(
+                    a: Args,
+                    b: Alias1,
+                    c: Alias2,
+                    d: Alias3,
+                    e: Alias4,
+                    f: UnboundOnly,
+                    g: WalrusAlias,
+                    h: NestedAlias,
+                    i: stub_fn,
+                    j: async_stub_fn,
+                    k: xml.dom.Node,
+                    x: int,
+                ) -> None:
+                    local_args: Args = {'x': x}
+                """
+            )
+        )
+        TypeguardTransformer().visit(node)
+        assert (
+            unparse(node)
+            == dedent(
+                f"""
+                from typeguard import TypeCheckMemo
+                from typeguard._functions import check_argument_types_internal
+                from typing import TYPE_CHECKING, TypeAlias, TypedDict
+                if TYPE_CHECKING:
+                    from nonexistent import *
+                    import xml.dom
+
+                    class Args(TypedDict):
+                        x: int
+
+                    def stub_fn() -> None:
+                        pass
+
+                    async def async_stub_fn() -> None:
+                        pass
+                    Alias1 = int
+                    {tuple_target} = (str, bytes)
+                    Alias4: TypeAlias = float
+                    UnboundOnly: TypeAlias
+                    if (WalrusAlias := list):
+                        NestedAlias = dict
+
+                def foo(a: Args, b: Alias1, c: Alias2, d: Alias3, e: Alias4, \
+f: UnboundOnly, g: WalrusAlias, h: NestedAlias, i: stub_fn, j: async_stub_fn, \
+k: xml.dom.Node, x: int) -> None:
+                    memo = TypeCheckMemo(globals(), locals())
+                    check_argument_types_internal('foo', {{'x': (x, int)}}, memo)
+                    local_args: Args = {{'x': x}}
+                """
+            ).strip()
+        )
+
+    def test_else_branch_runtime_bindings(self) -> None:
+        node = parse(
+            dedent(
+                """
+                import sys
+                from typing import TYPE_CHECKING, Any
+                if TYPE_CHECKING:
+                    class RuntimeBound:
+                        pass
+                    class UnboundInElse:
+                        pass
+                    class ElifOnly:
+                        pass
+                    class BothBranchesInElse:
+                        pass
+                else:
+                    RuntimeBound = dict
+                    UnboundInElse: Any
+                    if sys.platform == 'win32':
+                        ElifOnly = int
+                    if sys.platform == 'win32':
+                        BothBranchesInElse = int
+                    else:
+                        BothBranchesInElse = str
+
+                def foo(
+                    a: RuntimeBound,
+                    b: UnboundInElse,
+                    c: ElifOnly,
+                    d: BothBranchesInElse,
+                ) -> None:
+                    pass
+                """
+            )
+        )
+        TypeguardTransformer().visit(node)
+        transformed = unparse(node)
+        assert (
+            "check_argument_types_internal('foo', "
+            "{'a': (a, RuntimeBound), 'd': (d, BothBranchesInElse)}, memo)"
+        ) in transformed
+
+    @pytest.mark.skipif(sys.version_info < (3, 12), reason="Requires Python 3.12+")
+    def test_pep695_type_alias(self) -> None:
+        node = parse(
+            dedent(
+                """
+                from typing import TYPE_CHECKING
+                if TYPE_CHECKING:
+                    type Alias = list[int]
+                    type GenericAlias[T] = dict[str, T]
+
+                def foo(x: Alias, y: GenericAlias[int]) -> Alias:
+                    z: Alias = x
+                    return z
+                """
+            )
+        )
+        TypeguardTransformer().visit(node)
+        assert (
+            unparse(node)
+            == dedent(
+                """
+                from typing import TYPE_CHECKING
+                if TYPE_CHECKING:
+                    type Alias = list[int]
+                    type GenericAlias[T] = dict[str, T]
+
+                def foo(x: Alias, y: GenericAlias[int]) -> Alias:
+                    z: Alias = x
+                    return z
+                """
+            ).strip()
+        )
+
+    def test_dotted_import_does_not_shadow_sibling_runtime_submodule(self) -> None:
+        from ast import fix_missing_locations
+
+        from typeguard import TypeCheckError
+
+        node = parse(
+            dedent(
+                """
+                from __future__ import annotations
+                import collections.abc
+                from typing import TYPE_CHECKING
+                if TYPE_CHECKING:
+                    import collections.defaultdict
+                    import collections.abc as cabc
+
+                def foo(
+                    a: collections.abc.Sequence[int],
+                    b: collections.defaultdict[str, int],
+                    c: collections.defaultdict.SubType,
+                    d: cabc.Sequence[int],
+                ) -> None:
+                    pass
+                """
+            )
+        )
+        TypeguardTransformer().visit(node)
+        fix_missing_locations(node)
+        transformed = unparse(node)
+        assert (
+            "check_argument_types_internal('foo', "
+            "{'a': (a, collections.abc.Sequence[int])}, memo)"
+        ) in transformed
+
+        namespace: dict[str, object] = {}
+        exec(compile(node, "<test_dotted_import>", "exec"), namespace)  # noqa: S102
+        foo = namespace["foo"]
+        assert callable(foo)
+        foo([1, 2], "ignored", "ignored", "ignored")
+        with pytest.raises(TypeCheckError):
+            foo("NOT_A_SEQ_OF_INT", "ignored", "ignored", "ignored")
+
+    def test_dotted_import_else_branch_sibling_not_shadowed(self) -> None:
+        node = parse(
+            dedent(
+                """
+                from typing import TYPE_CHECKING
+                if TYPE_CHECKING:
+                    import xml.dom
+                else:
+                    import xml.etree
+
+                def foo(
+                    a: xml.dom.Node,
+                    b: xml.etree.ElementTree.Element,
+                ) -> None:
+                    pass
+                """
+            )
+        )
+        TypeguardTransformer().visit(node)
+        transformed = unparse(node)
+        assert (
+            "check_argument_types_internal('foo', "
+            "{'b': (b, xml.etree.ElementTree.Element)}, memo)"
+        ) in transformed
+
+    def test_stubbed_class_defined_at_module_level_no_else(self) -> None:
+        node = parse(
+            dedent(
+                """
+                from typing import TYPE_CHECKING
+                if TYPE_CHECKING:
+                    class Foo:
+                        pass
+
+                class Foo:
+                    pass
+
+                def takes_foo(x: Foo) -> None:
+                    pass
+                """
+            )
+        )
+        TypeguardTransformer().visit(node)
+        assert (
+            unparse(node)
+            == dedent(
+                """
+                from typeguard import TypeCheckMemo
+                from typeguard._functions import check_argument_types_internal
+                from typing import TYPE_CHECKING
+                if TYPE_CHECKING:
+
+                    class Foo:
+                        pass
+
+                class Foo:
+                    pass
+
+                def takes_foo(x: Foo) -> None:
+                    memo = TypeCheckMemo(globals(), locals())
+                    check_argument_types_internal('takes_foo', {'x': (x, Foo)}, memo)
+                """
+            ).strip()
+        )
+
+        namespace: dict[str, object] = {}
+        exec(compile(node, "<test_stubbed_class>", "exec"), namespace)  # noqa: S102
+        takes_foo = namespace["takes_foo"]
+        foo_cls = namespace["Foo"]
+        assert callable(takes_foo)
+        assert isinstance(foo_cls, type)
+        takes_foo(foo_cls())
+        with pytest.raises(TypeCheckError):
+            takes_foo(1)
+
+    def test_module_level_unconditional_bindings_subtracted(self) -> None:
+        node = parse(
+            dedent(
+                """
+                from __future__ import annotations
+                import sys
+                from typing import TYPE_CHECKING, TypeAlias
+                if TYPE_CHECKING:
+                    class Foo:
+                        pass
+                    class BeforeClass:
+                        pass
+                    def stub_fn() -> None:
+                        pass
+                    async def async_stub_fn() -> None:
+                        pass
+                    Alias = int
+                    BoundAnn: TypeAlias = str
+                    UnboundAnn: TypeAlias
+                    import collections
+                    from math import sqrt
+                    class CondOnly:
+                        pass
+                    class TryOnly:
+                        pass
+                    class LoopOnly:
+                        pass
+                    class LocalOnly:
+                        pass
+
+                def uses_before_class(x: BeforeClass) -> None:
+                    pass
+
+                class Foo:
+                    pass
+
+                class BeforeClass:
+                    pass
+
+                def stub_fn() -> None:
+                    pass
+
+                async def async_stub_fn() -> None:
+                    pass
+
+                Alias = int
+                BoundAnn: TypeAlias = str
+                UnboundAnn: TypeAlias
+                import collections
+                from math import sqrt
+
+                if sys.platform == 'win32':
+                    class CondOnly:
+                        pass
+
+                try:
+                    from nonexistent_optional import TryOnly
+                except ImportError:
+                    pass
+
+                for _ in ():
+                    class LoopOnly:
+                        pass
+
+                def outer() -> None:
+                    class LocalOnly:
+                        pass
+
+                def check_all(
+                    a: Foo,
+                    b: stub_fn,
+                    c: async_stub_fn,
+                    d: Alias,
+                    e: BoundAnn,
+                    f: UnboundAnn,
+                    g: collections.abc.Mapping,
+                    h: sqrt,
+                    i: CondOnly,
+                    j: TryOnly,
+                    k: LoopOnly,
+                    m: LocalOnly,
+                ) -> None:
+                    pass
+                """
+            )
+        )
+        TypeguardTransformer().visit(node)
+        transformed = unparse(node)
+        assert (
+            "check_argument_types_internal('uses_before_class', "
+            "{'x': (x, BeforeClass)}, memo)"
+        ) in transformed
+        assert (
+            "check_argument_types_internal('check_all', "
+            "{'a': (a, Foo), 'b': (b, stub_fn), 'c': (c, async_stub_fn), "
+            "'d': (d, Alias), 'e': (e, BoundAnn), 'g': (g, collections.abc.Mapping), "
+            "'h': (h, sqrt)}, memo)"
+        ) in transformed
+
+    @pytest.mark.skipif(sys.version_info < (3, 12), reason="Requires Python 3.12+")
+    def test_pep695_type_alias_rebound_at_module_level(self) -> None:
+        node = parse(
+            dedent(
+                """
+                from typing import TYPE_CHECKING
+                if TYPE_CHECKING:
+                    type Alias = int
+
+                type Alias = str
+
+                def foo(x: Alias) -> None:
+                    pass
+                """
+            )
+        )
+        TypeguardTransformer().visit(node)
+        transformed = unparse(node)
+        assert (
+            "check_argument_types_internal('foo', {'x': (x, Alias)}, memo)"
+            in transformed
         )
 
 
@@ -2007,3 +2685,119 @@ def test_literal_wildcard_import() -> None:
             """
         ).strip()
     )
+
+
+SAMPLES = {
+    "two_functions": """
+        def foo(x: int) -> int:
+            return x
+
+
+        def bar(y: str) -> str | None:
+            if y:
+                return y
+            pass
+
+
+        foo(1)
+        bar("a")
+        bar("")
+        """,
+    "string_annotation": """
+        def foo(x: "int | str") -> "int | str":
+            if isinstance(x, int):
+                y = x
+
+            return x
+
+
+        foo(1)
+        """,
+    "overloads": """
+        from typing import overload
+
+
+        @overload
+        def foo(x: int) -> int: ...
+
+
+        @overload
+        def foo(x: str) -> str: ...
+
+
+        def foo(x: "int | str") -> "int | str":
+            return x
+
+
+        foo(1)
+        """,
+    "unreachable_tail": """
+        import decimal
+
+
+        class K:
+            def m(self, value: decimal.Decimal) -> decimal.Decimal:
+                if value:
+                    return value
+
+                raise ValueError("never reached")
+
+
+        K().m(decimal.Decimal(1))
+        """,
+}
+
+
+@pytest.fixture(params=list(SAMPLES))
+def sample(request: pytest.FixtureRequest) -> str:
+    return dedent(SAMPLES[request.param])
+
+
+def execute(source: str, filename: str, *, instrument: bool) -> None:
+    tree = parse(source)
+    if instrument:
+        TypeguardTransformer().visit(tree)
+
+    exec(compile(tree, filename, "exec"), {})  # noqa: S102
+
+
+def measure(path: Path, source: str, *, instrument: bool) -> coverage.Coverage:
+    path.write_text(source)
+    cov = coverage.Coverage(
+        data_file=None, branch=True, config_file=False, include=[str(path)]
+    )
+    cov.start()
+    try:
+        execute(source, str(path), instrument=instrument)
+    finally:
+        cov.stop()
+
+    return cov
+
+
+def measured_coverage(path: Path, source: str, *, instrument: bool) -> dict:
+    cov = measure(path, source, instrument=instrument)
+    report = path.with_suffix(".json")
+    cov.json_report(outfile=str(report))
+    (measured,) = json.loads(report.read_text())["files"].values()
+    return measured
+
+
+def test_instrumentation_reports_the_same_coverage(tmp_path: Path, sample: str) -> None:
+    plain = measured_coverage(tmp_path / "plain.py", sample, instrument=False)
+    instrumented = measured_coverage(
+        tmp_path / "instrumented.py", sample, instrument=True
+    )
+    assert instrumented == plain
+
+
+def test_instrumentation_keeps_every_line_and_arc(tmp_path: Path, sample: str) -> None:
+    plain = measure(tmp_path / "plain.py", sample, instrument=False).get_data()
+    instrumented = measure(
+        tmp_path / "instrumented.py", sample, instrument=True
+    ).get_data()
+    (plain_file,) = plain.measured_files()
+    (instrumented_file,) = instrumented.measured_files()
+
+    assert set(instrumented.lines(instrumented_file)) == set(plain.lines(plain_file))
+    assert set(plain.arcs(plain_file)) <= set(instrumented.arcs(instrumented_file))

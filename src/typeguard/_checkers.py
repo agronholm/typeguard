@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import builtins
 import collections.abc
 import inspect
@@ -8,12 +9,19 @@ import sys
 import types
 import typing
 import warnings
-from collections.abc import Mapping, MutableMapping, Sequence
+from collections.abc import (
+    Mapping,
+    MutableMapping,
+    MutableSequence,
+    MutableSet,
+    Sequence,
+)
 from enum import Enum
 from inspect import Parameter, isclass
 from io import BufferedIOBase, IOBase, RawIOBase, TextIOBase
 from itertools import zip_longest
-from textwrap import indent
+from tempfile import SpooledTemporaryFile
+from textwrap import dedent, indent
 from types import UnionType
 from typing import (
     IO,
@@ -46,6 +54,7 @@ from typing import (
     ValuesView,
 )
 from unittest.mock import Mock
+from weakref import WeakKeyDictionary
 
 import typing_extensions
 
@@ -58,7 +67,13 @@ from typing_extensions import is_typeddict
 from ._config import ForwardRefPolicy
 from ._exceptions import TypeCheckError, TypeHintWarning
 from ._memo import TypeCheckMemo
+from ._mock import _check_mock, _mock_extractors
 from ._utils import evaluate_forwardref, get_stacklevel, get_type_name, qualified_name
+
+if sys.version_info >= (3, 16):
+    from tempfile import TemporaryFileWrapper
+else:
+    from tempfile import _TemporaryFileWrapper as TemporaryFileWrapper
 
 if sys.version_info >= (3, 15):
     from typing import NoExtraItems
@@ -115,6 +130,10 @@ _sentinel_types: tuple[type, ...] = (typing_extensions.Sentinel,)
 if sys.version_info >= (3, 15):
     _sentinel_types += (builtins.sentinel,)
 
+_never_types: tuple[Any, ...] = (typing.NoReturn, typing_extensions.Never)
+if sys.version_info >= (3, 11):
+    _never_types += (typing.Never,)
+
 # Lifted from mypy.sharedparse
 BINARY_MAGIC_METHODS = {
     "__add__",
@@ -170,19 +189,51 @@ BINARY_MAGIC_METHODS = {
 }
 
 
-def check_callable(
+class CheckSignature:
+    """
+    Optional metadata for :class:`typing.Annotated` to check the parameter
+    and return annotations of a :class:`typing.Callable`.
+    """
+
+
+def _check_callable_annotations(
+    value: Any, origin_type: Any, args: tuple[Any, ...], memo: TypeCheckMemo
+) -> None:
+    check_callable(value, origin_type, args, memo, check_annotations=True)
+
+
+def check_callable(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
+    *,
+    check_annotations: bool = False,
 ) -> None:
     if not callable(value):
         raise TypeCheckError("is not callable")
 
     if args:
         try:
-            signature = inspect.signature(value)
-        except (TypeError, ValueError):
+            if check_annotations and sys.version_info >= (3, 14):
+                from annotationlib import Format
+
+                # Unresolved names in unchecked positions must not prevent
+                # inspecting the rest of the signature.
+                signature = inspect.signature(
+                    value, annotation_format=Format.FORWARDREF
+                )
+            else:
+                signature = inspect.signature(value)
+        except NameError as exc:
+            if check_annotations:
+                raise TypeCheckError("has an unresolved annotation") from exc
+
+            raise
+        except (TypeError, ValueError) as exc:
+            if check_annotations:
+                raise TypeCheckError("has no inspectable signature") from exc
+
             return
 
         argument_types = args[0]
@@ -227,6 +278,11 @@ def check_callable(
                     f"{len(argument_types)} but {num_positional_args} argument(s) "
                     f"declared"
                 )
+
+        if check_annotations:
+            from ._compat import check_callable_annotations
+
+            check_callable_annotations(value, signature, *args)
 
 
 def check_counter(
@@ -292,7 +348,7 @@ _concrete_mapping_types: dict[Any, type] = {
 }
 
 
-def check_mapping(
+def check_mapping(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -329,7 +385,113 @@ def check_mapping(
                     raise
 
 
-def check_typed_dict(
+_typed_dict_base_names: WeakKeyDictionary[type, tuple[str, ...]] = WeakKeyDictionary()
+
+
+def _erased_typed_dict_bases(cls: type, memo: TypeCheckMemo) -> tuple[type, ...]:
+    """Recover plain base names lost by typing.TypedDict on Python 3.11."""
+    if cls not in _typed_dict_base_names:
+        # Do not evaluate base expressions or keep local classes alive. Only the
+        # names are stable across checks, not the contents of the caller's locals.
+        try:
+            body = ast.parse(dedent(inspect.getsource(cls))).body
+        except (OSError, SyntaxError, TypeError):
+            return ()
+
+        if (
+            not body
+            or not isinstance(node := body[0], ast.ClassDef)
+            or node.name != cls.__name__
+        ):
+            return ()
+
+        _typed_dict_base_names[cls] = tuple(
+            base.id for base in node.bases if isinstance(base, ast.Name)
+        )
+
+    namespace = getattr(sys.modules.get(cls.__module__), "__dict__", {})
+    if "<locals>" in cls.__qualname__ and memo.locals.get(cls.__name__) is cls:
+        namespace = collections.ChainMap(memo.locals, namespace)
+
+    return tuple(
+        base
+        for name in _typed_dict_base_names[cls]
+        if isinstance(base := namespace.get(name), type)
+        and is_typeddict(base)
+        and base.__name__ == name
+        and all(
+            cls.__annotations__.get(key) is hint
+            for key, hint in base.__annotations__.items()
+        )
+    )
+
+
+def _substitute_type_parameters(hint: Any, bindings: dict[Any, Any]) -> Any:
+    if not bindings:
+        return hint
+    if isinstance(hint, TypeVar):
+        return bindings.get(hint, hint)
+
+    params = getattr(hint, "__parameters__", ()) or ()
+    if get_origin(hint) is None or not any(p in bindings for p in params):
+        return hint
+
+    # Subscribe the type with its own parameter order. Rebuilding the origin
+    # directly loses wrappers such as ReadOnly and some Annotated metadata.
+    if not any(isinstance(p, typing_extensions.TypeVarTuple) for p in params):
+        args = tuple(bindings.get(p, p) for p in params)
+        try:
+            return hint[args]
+        except (TypeError, KeyError):
+            pass
+
+    substituted = _apply_alias_substitution(hint, bindings)
+    return hint if substituted is _UNSUBSTITUTED else substituted
+
+
+def _generic_field_bindings(
+    cls: type,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+    parents: tuple[type, ...] = (),
+) -> tuple[dict[str, dict[Any, Any]], dict[Any, Any]]:
+    """Bind each field in the scope of its declaring class."""
+    params = getattr(cls, "__parameters__", None)
+    if params is None:
+        return {}, {}
+
+    local = _bind_type_alias_params(params, args) if params and args else None
+    if local is None:
+        local = dict(zip(params, args))
+    fields: dict[str, dict[Any, Any]] = {}
+    bases = vars(cls).get("__orig_bases__")
+    if bases is None:
+        bases = cls.__bases__
+        if typing.Generic in bases and is_typeddict(cls):
+            bases = _erased_typed_dict_bases(cls, memo)
+
+    for base in bases:
+        origin = get_origin(base) or base
+        if (
+            not isinstance(origin, type)
+            or origin in parents
+            or not (is_typeddict(origin) or hasattr(origin, "_fields"))
+        ):
+            continue
+
+        base_args = tuple(
+            _substitute_type_parameters(arg, local) for arg in get_args(base)
+        )
+        inherited, _ = _generic_field_bindings(origin, base_args, memo, (*parents, cls))
+        fields.update(inherited)
+
+    # TypedDict already includes inherited fields in __annotations__.
+    for name in getattr(cls, "__annotations__", {}):
+        fields.setdefault(name, local)
+    return fields, local
+
+
+def check_typed_dict(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -340,6 +502,7 @@ def check_typed_dict(
 
     declared_keys = frozenset(origin_type.__annotations__)
     required_keys = set(origin_type.__required_keys__)
+    field_bindings, extra_bindings = _generic_field_bindings(origin_type, args, memo)
     existing_keys = set(value)
     if extra_keys := existing_keys - declared_keys:
         if (
@@ -349,6 +512,11 @@ def check_typed_dict(
                 f'"{key}"' for key in sorted(extra_keys, key=repr)
             )
             raise TypeCheckError(f"has unexpected extra key(s): {keys_formatted}")
+
+        # TypedDict does not wrap string annotations on extra_items in a
+        # ForwardRef. Resolve them using the same policy as ordinary references.
+        if isinstance(argtype, str):
+            argtype = ForwardRef(argtype, module=origin_type.__module__)
 
         # Look through Annotated for ReadOnly, preserving metadata for checkers.
         extra_metadata: tuple[Any, ...] = ()
@@ -377,6 +545,7 @@ def check_typed_dict(
         ):
             argtype = Annotated[(argtype, *extra_metadata)]
 
+        argtype = _substitute_type_parameters(argtype, extra_bindings)
         for key in extra_keys:
             argvalue = value[key]
             try:
@@ -418,7 +587,9 @@ def check_typed_dict(
         if metadata and annotation is not Any and annotation is not SubclassableAny:
             annotation = Annotated[(annotation, *metadata)]
 
-        type_hints[key] = annotation
+        type_hints[key] = _substitute_type_parameters(
+            annotation, field_bindings.get(key, {})
+        )
 
     if missing_keys := required_keys - existing_keys:
         keys_formatted = ", ".join(f'"{key}"' for key in sorted(missing_keys, key=repr))
@@ -508,7 +679,13 @@ def check_sequence(
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
 ) -> None:
-    if not isinstance(value, collections.abc.Sequence):
+    if origin_type is collections.deque:
+        if not isinstance(value, collections.deque):
+            raise TypeCheckError("is not a deque")
+    elif origin_type is MutableSequence:
+        if not isinstance(value, MutableSequence):
+            raise TypeCheckError("is not a mutable sequence")
+    elif not isinstance(value, collections.abc.Sequence):
         raise TypeCheckError("is not a sequence")
 
     if args and args != (Any,):
@@ -557,7 +734,7 @@ def check_collection(
                 raise
 
 
-def check_set(
+def check_set(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -569,6 +746,9 @@ def check_set(
     elif origin_type is frozenset:
         if not isinstance(value, frozenset):
             raise TypeCheckError("is not a frozenset")
+    elif origin_type is MutableSet:
+        if not isinstance(value, MutableSet):
+            raise TypeCheckError("is not a mutable set")
     elif not isinstance(value, AbstractSet):
         raise TypeCheckError("is not a set")
 
@@ -582,7 +762,39 @@ def check_set(
                 raise
 
 
-def check_tuple(
+def _get_unpacked_tuple_args(param: Any) -> tuple[Any, ...] | None:
+    """
+    Return the type arguments of an unpacked tuple (``*tuple[str, ...]`` or
+    ``Unpack[tuple[str, ...]]``), or ``None`` if ``param`` is not one.
+
+    An unpacked ``TypeVarTuple`` is treated like ``*tuple[Any, ...]``.
+
+    """
+    if getattr(param, "__unpacked__", False):  # *tuple[...] on Python 3.11+
+        return get_args(param)
+
+    origin = get_origin(param)
+    if origin is not None and (
+        origin is typing_extensions.Unpack or origin is getattr(typing, "Unpack", None)
+    ):
+        inner = get_args(param)[0]
+        while type(inner) in type_alias_types or get_origin(inner) is Annotated:
+            if type(inner) in type_alias_types:
+                inner = inner.__value__
+            else:
+                inner = inner.__origin__
+
+        if inner is not Tuple and get_origin(inner) in (tuple, Tuple):
+            # On Python 3.10, get_args(tuple[()]) returns ((),) rather than ()
+            args = get_args(inner)
+            return () if args == ((),) else args
+
+        return Any, ...
+
+    return None
+
+
+def check_tuple(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -603,7 +815,15 @@ def check_tuple(
                 for name, annotation in getattr(base, "__annotations__", {}).items()
                 if name in field_names
             }
+        field_bindings, _ = _generic_field_bindings(origin_type, args, memo)
         for name, field_type in field_types.items():
+            bindings = field_bindings.get(name, {})
+            if bindings and isinstance(field_type, ForwardRef):
+                field_type = resolve_forwardref(field_type, memo)
+                if field_type is UNRESOLVED_FORWARDREF:
+                    continue
+
+            field_type = _substitute_type_parameters(field_type, bindings)
             try:
                 check_type_internal(getattr(value, name), field_type, memo)
             except TypeCheckError as exc:
@@ -634,13 +854,50 @@ def check_tuple(
         if value != ():
             raise TypeCheckError("is not an empty tuple")
     else:
-        if len(value) != len(tuple_params):
-            raise TypeCheckError(
-                f"has wrong number of elements (expected {len(tuple_params)}, got "
-                f"{len(value)} instead)"
-            )
+        # Expand any unpacked tuple or TypeVarTuple (PEP 646), so that
+        # tuple[int, *tuple[str, ...], float] is split into the fixed leading and
+        # trailing element types and the variadic element type in between
+        head: list[Any] = []
+        tail: list[Any] = []
+        variadic_type: Any = _missing
+        for param in tuple_params:
+            unpacked_args = _get_unpacked_tuple_args(param)
+            if unpacked_args is None:
+                unpacked_args = (param,)
+            elif unpacked_args and unpacked_args[-1] is Ellipsis:
+                variadic_type = unpacked_args[0]
+                continue
 
-        for i, (element, element_type) in enumerate(zip(value, tuple_params)):
+            (head if variadic_type is _missing else tail).extend(unpacked_args)
+
+        element_types: list[tuple[int, Any]]
+        if variadic_type is _missing:
+            if len(value) != len(head):
+                raise TypeCheckError(
+                    f"has wrong number of elements (expected {len(head)}, got "
+                    f"{len(value)} instead)"
+                )
+
+            element_types = list(enumerate(head))
+        else:
+            if len(value) < len(head) + len(tail):
+                raise TypeCheckError(
+                    f"has too few elements (expected at least "
+                    f"{len(head) + len(tail)}, got {len(value)} instead)"
+                )
+
+            tail_start = len(value) - len(tail)
+            variadic_indexes = memo.config.collection_check_strategy.iterate_samples(
+                range(len(head), tail_start)
+            )
+            element_types = [
+                *enumerate(head),
+                *((i, variadic_type) for i in variadic_indexes),
+                *enumerate(tail, tail_start),
+            ]
+
+        for i, element_type in element_types:
+            element = value[i]
             try:
                 check_type_internal(element, element_type, memo)
             except TypeCheckError as exc:
@@ -699,7 +956,7 @@ def check_uniontype(
     raise TypeCheckError(f"did not match any element in the union:\n{formatted_errors}")
 
 
-def check_class(
+def check_class(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -716,14 +973,33 @@ def check_class(
     else:
         expected_class = args[0]
 
-    if type(expected_class) in type_alias_types:
-        expected_class = expected_class.__value__
+    # Aliases, Annotated and NewType can wrap each other. None of them is a class
+    # at run time. As in check_type_internal, an alias cycle has no concrete type to
+    # check against.
+    seen_aliases: set[Any] | None = None
+    while True:
+        if type(expected_class) in type_alias_types:
+            if seen_aliases is None:
+                seen_aliases = set()
+            elif expected_class in seen_aliases:
+                return
+
+            seen_aliases.add(expected_class)
+            expected_class = expected_class.__value__
+        elif get_origin(expected_class) is Annotated:
+            expected_class = get_args(expected_class)[0]
+        elif expected_class.__class__ is NewType:
+            expected_class = expected_class.__supertype__
+        else:
+            break
 
     if expected_class is None:
         expected_class = type(None)
 
     if expected_class is Any:
         return
+    elif expected_class in _never_types:
+        raise TypeCheckError(f"is not a subclass of {get_type_name(expected_class)}")
     elif expected_class is typing_extensions.Self:
         check_self(value, get_origin(expected_class), get_args(expected_class), memo)
     elif getattr(expected_class, "_is_protocol", False):
@@ -782,6 +1058,43 @@ def check_instance(
         raise TypeCheckError(f"is not an instance of {qualified_name(origin_type)}")
 
 
+def _generic_base_argument(cls: type, variable: TypeVar) -> Any:
+    """Follow concrete bindings from the subclass towards its generic bases."""
+    bindings: dict[TypeVar, Any] = {}
+    for parent in cls.__mro__:
+        for base in vars(parent).get("__orig_bases__", ()):
+            origin = get_origin(base)
+            if not isinstance(origin, type):
+                continue
+
+            params = vars(origin).get("__parameters__", ())
+            args = get_args(base)
+            if len(params) != len(args) or not all(
+                isinstance(p, TypeVar) for p in params
+            ):
+                continue
+
+            for param, arg in zip(params, args):
+                if isinstance(arg, TypeVar):
+                    arg = bindings.get(arg, arg)
+                if arg is param:
+                    continue
+
+                # The same TypeVar can occur on several unrelated bases.
+                if param in bindings and bindings[param] is not arg:
+                    bindings[param] = param
+                else:
+                    bindings[param] = arg
+
+    result = bindings.get(variable)
+    if isinstance(result, (TypeVar, str, ForwardRef)) or getattr(
+        result, "__parameters__", False
+    ):
+        return None
+
+    return result
+
+
 def check_typevar(
     value: Any,
     origin_type: TypeVar,
@@ -790,6 +1103,14 @@ def check_typevar(
     *,
     subclass_check: bool = False,
 ) -> None:
+    if memo.config.check_generic_bases and memo.self_type is not None:
+        resolved = _generic_base_argument(memo.self_type, origin_type)
+        if resolved is not None and resolved is not Any:
+            check_type_internal(
+                value, type[resolved] if subclass_check else resolved, memo
+            )
+            return
+
     if origin_type.__bound__ is not None:
         annotation = (
             type[origin_type.__bound__] if subclass_check else origin_type.__bound__
@@ -886,6 +1207,27 @@ def check_sentinel(
         raise TypeCheckError(f"is not {origin_type!r}")
 
 
+class NoBool:
+    """
+    Optional metadata for :class:`typing.Annotated` to exclude booleans from an
+    ``int``, ``float`` or ``complex`` annotation, for example ``Annotated[int, NoBool]``.
+    This only affects run-time checks on the annotated number.
+    """
+
+
+def check_number_without_bool(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if isinstance(value, bool):
+        raise TypeCheckError("is a boolean, which is excluded by NoBool")
+
+    # Delegate to the ordinary numeric check without the metadata.
+    check_type_internal(value, origin_type, memo)
+
+
 def check_number(
     value: Any,
     origin_type: Any,
@@ -904,6 +1246,14 @@ def check_io(
     args: tuple[Any, ...],
     memo: TypeCheckMemo,
 ) -> None:
+    # tempfile's file objects proxy a real file without subclassing its I/O base class.
+    # A rolled over SpooledTemporaryFile can hold a wrapper (NamedTemporaryFile).
+    if isinstance(value, SpooledTemporaryFile):
+        value = getattr(value, "_file", value)
+
+    if isinstance(value, TemporaryFileWrapper):
+        value = getattr(value, "file", value)
+
     if origin_type is TextIO or (origin_type is IO and args == (str,)):
         if not isinstance(value, TextIOBase):
             raise TypeCheckError("is not a text based I/O object")
@@ -914,14 +1264,25 @@ def check_io(
         raise TypeCheckError("is not an I/O object")
 
 
-def check_signature_compatible(subject: type, protocol: type, attrname: str) -> None:
+def check_signature_compatible(subject: type, protocol: type, attrname: str) -> None:  # noqa: C901
     subject_attr = getattr(subject, attrname)
     try:
         subject_sig = inspect.signature(subject_attr)
     except ValueError:
         return  # this can happen with builtins where the signature cannot be retrieved
 
-    protocol_sig = inspect.signature(getattr(protocol, attrname))
+    protocol_attr = getattr(protocol, attrname)
+    protocol_sig = inspect.signature(protocol_attr)
+    if protocol_attr is typing.SupportsRound.__round__:
+        # round() passes "ndigits" by position, and float.__round__() accepts it only
+        # that way, but the typing module doesn't declare it as positional-only.
+        protocol_sig = protocol_sig.replace(
+            parameters=[
+                param.replace(kind=Parameter.POSITIONAL_ONLY)
+                for param in protocol_sig.parameters.values()
+            ]
+        )
+
     protocol_type: typing.Literal["instance", "class", "static"] = "instance"
     subject_type: typing.Literal["instance", "class", "static"] = "instance"
 
@@ -982,57 +1343,22 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
     if protocol_has_varkwargs and not subject_has_varkwargs:
         raise TypeCheckError("should accept variable keyword arguments but doesn't")
 
-    # Check that the callable has at least the expect amount of positional-only
-    # arguments (and no extra positional-only arguments without default values)
-    if not has_varargs:
-        protocol_args = [
-            param
-            for param in protocol_sig.parameters.values()
-            if param.kind
-            in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
-        ]
-        subject_args = [
-            param
-            for param in subject_sig.parameters.values()
-            if param.kind
-            in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
-        ]
+    protocol_args = [
+        param
+        for param in protocol_sig.parameters.values()
+        if param.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    subject_args = [
+        param
+        for param in subject_sig.parameters.values()
+        if param.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+    ]
 
-        # Remove the "self" parameter from the protocol arguments to match
-        if protocol_type == "instance" and protocol_args:
-            protocol_args.pop(0)
-
-        # Remove the "self" parameter from the subject arguments to match
-        if subject_type == "instance" and subject_args:
-            subject_args.pop(0)
-
-        for protocol_arg, subject_arg in zip_longest(protocol_args, subject_args):
-            if protocol_arg is None:
-                if subject_arg.default is Parameter.empty:
-                    raise TypeCheckError("has too many mandatory positional arguments")
-
-                break
-
-            if subject_arg is None:
-                raise TypeCheckError("has too few positional arguments")
-
-            if (
-                protocol_arg.kind is Parameter.POSITIONAL_OR_KEYWORD
-                and subject_arg.kind is Parameter.POSITIONAL_ONLY
-            ):
-                raise TypeCheckError(
-                    f"has an argument ({subject_arg.name}) that should not be "
-                    f"positional-only"
-                )
-
-            if (
-                protocol_arg.kind is Parameter.POSITIONAL_OR_KEYWORD
-                and protocol_arg.name != subject_arg.name
-            ):
-                raise TypeCheckError(
-                    f"has a positional argument ({subject_arg.name}) that should be "
-                    f"named {protocol_arg.name!r} at this position"
-                )
+    # Remove the "self" parameters from instance methods before matching arguments.
+    if protocol_type == "instance" and protocol_args:
+        protocol_args.pop(0)
+    if subject_type == "instance" and subject_args:
+        subject_args.pop(0)
 
     protocol_kwonlyargs = {
         param.name: param
@@ -1044,6 +1370,82 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
         for param in subject_sig.parameters.values()
         if param.kind is Parameter.KEYWORD_ONLY
     }
+    for index, subject_arg in enumerate(subject_args):
+        if (
+            subject_arg.kind is Parameter.POSITIONAL_OR_KEYWORD
+            and subject_arg.name in protocol_kwonlyargs
+        ):
+            # A protocol positional argument must never also fill a keyword target.
+            if expected_varargs or index < len(protocol_args):
+                raise TypeCheckError(
+                    f"has a positional argument ({subject_arg.name}) that conflicts "
+                    "with a keyword-only argument in the protocol"
+                )
+
+            subject_kwonlyargs[subject_arg.name] = subject_arg
+
+    for protocol_arg, subject_arg in zip_longest(protocol_args, subject_args):
+        if protocol_arg is None:
+            if subject_arg.name in subject_kwonlyargs:
+                continue
+            if subject_arg.default is Parameter.empty:
+                raise TypeCheckError("has too many mandatory positional arguments")
+
+            continue
+
+        if subject_arg is None:
+            if not has_varargs:
+                raise TypeCheckError("has too few positional arguments")
+
+            # *args covers positional calls only. A protocol may also allow
+            # callers to pass this argument by name.
+            if (
+                protocol_arg.kind is Parameter.POSITIONAL_OR_KEYWORD
+                and not subject_has_varkwargs
+                and protocol_arg.name not in subject_kwonlyargs
+            ):
+                raise TypeCheckError(
+                    f"cannot accept keyword argument {protocol_arg.name!r}"
+                )
+
+            continue
+
+        if (
+            protocol_arg.kind is Parameter.POSITIONAL_OR_KEYWORD
+            and subject_arg.kind is Parameter.POSITIONAL_ONLY
+        ):
+            raise TypeCheckError(
+                f"has an argument ({subject_arg.name}) that should not be "
+                f"positional-only"
+            )
+
+        if (
+            protocol_has_varkwargs
+            and protocol_arg.kind is Parameter.POSITIONAL_ONLY
+            and subject_arg.kind is Parameter.POSITIONAL_OR_KEYWORD
+        ):
+            raise TypeCheckError(
+                f"has an argument ({subject_arg.name}) that should be positional-only"
+            )
+
+        if (
+            protocol_arg.kind is Parameter.POSITIONAL_OR_KEYWORD
+            and protocol_arg.name != subject_arg.name
+        ):
+            raise TypeCheckError(
+                f"has a positional argument ({subject_arg.name}) that should be "
+                f"named {protocol_arg.name!r} at this position"
+            )
+
+        if (
+            protocol_arg.default is not Parameter.empty
+            and subject_arg.default is Parameter.empty
+        ):
+            raise TypeCheckError(
+                f"has a mandatory argument ({subject_arg.name}) that is optional "
+                "in the protocol"
+            )
+
     # Check that the signature has at least the required keyword-only arguments, and
     # no extra mandatory keyword-only arguments
     if not subject_has_varkwargs and (
@@ -1057,21 +1459,63 @@ def check_signature_compatible(subject: type, protocol: type, attrname: str) -> 
             "is missing keyword-only arguments: " + ", ".join(missing_kwonlyargs)
         )
 
-    if not protocol_has_varkwargs and (
-        extra_kwonlyargs := [
-            param.name
-            for param in subject_kwonlyargs.values()
-            if param.default is Parameter.empty
-            and param.name not in protocol_kwonlyargs
-        ]
-    ):
+    for name, protocol_arg in protocol_kwonlyargs.items():
+        if (
+            protocol_arg.default is not Parameter.empty
+            and (subject_kwarg := subject_kwonlyargs.get(name)) is not None
+            and subject_kwarg.default is Parameter.empty
+        ):
+            raise TypeCheckError(
+                f"has a mandatory argument ({name}) that is optional in the protocol"
+            )
+
+    if extra_kwonlyargs := [
+        param.name
+        for param in subject_kwonlyargs.values()
+        if param.default is Parameter.empty and param.name not in protocol_kwonlyargs
+    ]:
         raise TypeCheckError(
             "has mandatory keyword-only arguments not present in the protocol: "
             + ", ".join(extra_kwonlyargs)
         )
 
 
+class _ProtocolCheckMemo(TypeCheckMemo):
+    __slots__ = ("active_checks",)
+
+    active_checks: set[tuple[int, int]]
+
+
 def check_protocol(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    pair = (id(value), id(origin_type))
+    active_checks = (
+        memo.active_checks if isinstance(memo, _ProtocolCheckMemo) else set()
+    )
+    if pair in active_checks:
+        return
+
+    # Each protocol implementation defines its own Self scope, but shares the
+    # active pairs with nested protocol checks without changing the caller's memo.
+    memo = _ProtocolCheckMemo(
+        memo.globals,
+        memo.locals,
+        self_type=value if isclass(value) else type(value),
+        config=memo.config,
+    )
+    memo.active_checks = active_checks
+    active_checks.add(pair)
+    try:
+        _check_protocol(value, origin_type, args, memo)
+    finally:
+        active_checks.remove(pair)
+
+
+def _check_protocol(  # noqa: C901
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -1094,8 +1538,22 @@ def check_protocol(
                     f"is not compatible with the {origin_type.__qualname__} "
                     f"protocol because it has no attribute named {attrname!r}"
                 ) from None
+            except Exception as exc:
+                # The attribute lookup raised something other than AttributeError,
+                # so we cannot tell whether the attribute is there. A __getattr__
+                # that raises, or a property whose getter raises, is legal Python,
+                # and letting that exception out would break the promise that
+                # check_type() only raises TypeCheckError.
+                raise TypeCheckError(
+                    f"could not be checked against the {origin_type.__qualname__} "
+                    f"protocol because reading its {attrname!r} attribute raised "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
 
             try:
+                if typing.get_origin(annotation) is typing.ClassVar:
+                    annotation = get_args(annotation)[0]
+
                 check_type_internal(subject_member, annotation, memo)
             except TypeCheckError as exc:
                 raise TypeCheckError(
@@ -1110,6 +1568,14 @@ def check_protocol(
                     f"is not compatible with the {origin_type.__qualname__} "
                     f"protocol because it has no method named {attrname!r}"
                 ) from None
+            except Exception as exc:
+                # As above: the lookup failed in a way that does not tell us
+                # whether the method is present.
+                raise TypeCheckError(
+                    f"could not be checked against the {origin_type.__qualname__} "
+                    f"protocol because reading its {attrname!r} method raised "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
 
             if not callable(subject_member):
                 raise TypeCheckError(
@@ -1126,6 +1592,32 @@ def check_protocol(
                 raise TypeCheckError(
                     f"is not compatible with the {origin_type.__qualname__} "
                     f"protocol because its {attrname!r} method {exc}"
+                ) from None
+        else:
+            # `get_protocol_members` also returns the attributes a protocol body
+            # defines by plain assignment, and the type checkers do not treat those
+            # as members: mypy rejects such a declaration outright ("All protocol
+            # members must have explicitly declared types") and pyright ignores it.
+            # A property is the one remaining kind the spec allows that carries no
+            # annotation -- the protocol body holds a property object, which is not
+            # callable, so neither branch above matched and the member went
+            # unchecked. Narrow this branch to that, so a concrete default in a
+            # protocol body does not turn into a required attribute of every
+            # subject. Left as it was, this made the checker stricter than both
+            # type checkers and stricter than its own base head.
+            if not isinstance(getattr(origin_type, attrname, None), property):
+                continue
+
+            # Require it to be present on the subject, which is the one thing that
+            # can be established without a declared type. Use getattr_static so property
+            # getters do not run during the presence check, matching the behavior of
+            # runtime_checkable protocols (isinstance) on Python 3.12+.
+            try:
+                inspect.getattr_static(value, attrname)
+            except AttributeError:
+                raise TypeCheckError(
+                    f"is not compatible with the {origin_type.__qualname__} "
+                    f"protocol because it has no attribute named {attrname!r}"
                 ) from None
 
 
@@ -1168,10 +1660,211 @@ def check_paramspec(
     pass  # No-op for now
 
 
-def check_type_internal(
+UNRESOLVED_FORWARDREF = object()
+
+
+def resolve_forwardref(
+    annotation: ForwardRef,
+    memo: TypeCheckMemo,
+    *,
+    unresolved_fallback: Any = UNRESOLVED_FORWARDREF,
+) -> Any:
+    try:
+        return evaluate_forwardref(annotation, memo)
+    except NameError:
+        if unresolved_fallback is not UNRESOLVED_FORWARDREF:
+            return unresolved_fallback
+        if memo.config.forward_ref_policy is ForwardRefPolicy.ERROR:
+            raise
+        elif memo.config.forward_ref_policy is ForwardRefPolicy.WARN:
+            warnings.warn(
+                f"Cannot resolve forward reference {annotation.__forward_arg__!r}",
+                TypeHintWarning,
+                stacklevel=get_stacklevel(),
+            )
+
+        return UNRESOLVED_FORWARDREF
+
+
+def check_never(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    raise TypeCheckError(f"is not compatible with {get_type_name(origin_type)}")
+
+
+_UNSUBSTITUTED = object()
+
+
+def _bind_type_alias_params(
+    type_params: tuple[Any, ...], args: tuple[Any, ...]
+) -> dict[Any, Any] | None:
+    """Bind alias parameters, letting one TypeVarTuple absorb the extra arguments."""
+    variadic = [
+        index
+        for index, param in enumerate(type_params)
+        if isinstance(param, typing_extensions.TypeVarTuple)
+    ]
+    if len(variadic) != 1:
+        return None
+    index = variadic[0]
+    trailing = len(type_params) - index - 1
+    if len(args) < index + trailing:
+        return None
+
+    stop = len(args) - trailing
+    bound: dict[Any, Any] = {
+        param: args[offset] for offset, param in enumerate(type_params[:index])
+    }
+    bound[type_params[index]] = tuple(args[index:stop])
+    bound.update({
+        param: args[stop + offset]
+        for offset, param in enumerate(type_params[index + 1 :])
+    })
+    return bound
+
+
+def _unpack_origins() -> set[Any]:
+    origins = {typing_extensions.Unpack, getattr(typing, "Unpack", None)}
+    origins.discard(None)
+    return origins
+
+
+def _apply_alias_substitution(hint: Any, bound: dict[Any, Any]) -> Any:
+    # On Python 3.10, Unpack[Ts] is a TypeVar. Check it before the TypeVar branch,
+    # or the unpacked arguments are never spliced into the surrounding type.
+    origin = get_origin(hint)
+    unpack_origins = _unpack_origins()
+    if origin in unpack_origins:
+        hint_args = get_args(hint)
+        inner = hint_args[0] if hint_args else None
+        if inner in bound and isinstance(bound[inner], tuple):
+            return bound[inner]
+        return hint
+    if isinstance(hint, typing_extensions.TypeVarTuple):
+        return bound.get(hint, hint)
+    if isinstance(hint, TypeVar):
+        return bound.get(hint, hint)
+    if origin is None:
+        return hint
+
+    hint_args = get_args(hint)
+    rebuilt: list[Any] = []
+    for arg in hint_args:
+        replaced = _apply_alias_substitution(arg, bound)
+        if replaced is _UNSUBSTITUTED:
+            return _UNSUBSTITUTED
+        if get_origin(arg) in unpack_origins and isinstance(replaced, tuple):
+            rebuilt.extend(replaced)
+        else:
+            rebuilt.append(replaced)
+    try:
+        return origin[tuple(rebuilt)]
+    except TypeError:
+        return _UNSUBSTITUTED
+
+
+def _substitute_unpacked_alias(
+    value: Any, type_params: tuple[Any, ...], args: tuple[Any, ...]
+) -> Any:
+    """Expand ``Unpack`` when ``GenericAlias.__getitem__`` cannot.
+
+    On Python 3.10, ``Tuple[Unpack[Ts]][int, str]`` raises ``KeyError`` instead of
+    becoming ``tuple[int, str]``. Rebuilding the alias keeps the check in place.
+    """
+    bound = _bind_type_alias_params(type_params, args)
+    if bound is None:
+        return _UNSUBSTITUTED
+    substituted = _apply_alias_substitution(value, bound)
+    if type(substituted) is tuple:
+        return _UNSUBSTITUTED
+    return substituted
+
+
+def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
+    """Return alias arguments that can be stored in a set.
+
+    ``Fn[[int]]`` for ``type Fn[**P] = Callable[P, int]`` puts the ``ParamSpec``
+    arguments in a list. That list cannot be a set member, so the cycle key
+    raised ``TypeError: unhashable type: list``.
+    """
+
+    def freeze(item: Any) -> Any:
+        if isinstance(item, list):
+            return tuple(freeze(part) for part in item)
+        if isinstance(item, tuple):
+            return tuple(freeze(part) for part in item)
+        try:
+            hash(item)
+        except TypeError:
+            return id(item)
+        return item
+
+    return tuple(freeze(arg) for arg in args)
+
+
+def _expand_parametrized_aliases(
+    annotation: Any, seen_aliases: set[tuple[int, tuple[Any, ...]]]
+) -> Any | None:
+    """Substitute parametrized aliases until the annotation is not one of them.
+
+    Leave bare aliases for the normal lookup loop, which preserves their
+    metadata. Return None if a parametrized alias repeats.
+    """
+
+    while True:
+        origin_type = get_origin(annotation)
+        if type(origin_type) not in type_alias_types or not get_args(annotation):
+            return annotation
+        args = get_args(annotation)
+        key = (id(origin_type), _hashable_alias_args(args))
+        if key in seen_aliases:
+            return None
+        seen_aliases.add(key)
+        annotation = substitute_type_alias_args(origin_type, args)
+
+
+def substitute_type_alias_args(alias: Any, args: tuple[Any, ...]) -> Any:
+    value = alias.__value__
+    if isinstance(value, TypeVar):
+        # `type Identity[T] = T` stores the type variable itself. It has no
+        # `__parameters__`, so the generic-alias path below would leave it unbound.
+        return dict(zip(alias.__type_params__, args)).get(value, value)
+    params = getattr(value, "__parameters__", ())
+    if not params:
+        return value
+    elif params == alias.__type_params__:
+        try:
+            return value[args]
+        except KeyError:
+            if not any(
+                isinstance(param, typing_extensions.TypeVarTuple) for param in params
+            ):
+                raise
+            substituted = _substitute_unpacked_alias(value, params, args)
+            if substituted is _UNSUBSTITUTED:
+                raise
+            return substituted
+    elif any(
+        isinstance(param, typing_extensions.TypeVarTuple)
+        for param in alias.__type_params__
+    ):
+        # A TypeVarTuple absorbs a variable number of arguments, so the arguments
+        # can't be matched to the reordered type parameters by position
+        return Any
+
+    typevar_map = dict(zip(alias.__type_params__, args))
+    return value[tuple(typevar_map.get(param, param) for param in params)]
+
+
+def check_type_internal(  # noqa: C901
     value: Any,
     annotation: Any,
     memo: TypeCheckMemo,
+    *,
+    seen: set[Any] | None = None,
 ) -> None:
     """
     Check that the given object is compatible with the given type annotation.
@@ -1183,10 +1876,11 @@ def check_type_internal(
     :param annotation: the type annotation to check against
     :param memo: a memo object containing configuration and information necessary for
         looking up forward references
+    :param seen: forward references already resolved by the caller, if any
     """
 
+    seen_aliases: set[tuple[int, tuple[Any, ...]]] | None = None
     extras: tuple[Any, ...] = ()
-    seen: set[Any] | None = None
     while True:
         while True:
             if isinstance(annotation, ForwardRef):
@@ -1196,26 +1890,25 @@ def check_type_internal(
                     return
 
                 seen.add(annotation)
-                try:
-                    annotation = evaluate_forwardref(annotation, memo)
-                except NameError:
-                    if memo.config.forward_ref_policy is ForwardRefPolicy.ERROR:
-                        raise
-                    elif memo.config.forward_ref_policy is ForwardRefPolicy.WARN:
-                        warnings.warn(
-                            f"Cannot resolve forward reference "
-                            f"{annotation.__forward_arg__!r}",
-                            TypeHintWarning,
-                            stacklevel=get_stacklevel(),
-                        )
-
+                annotation = resolve_forwardref(annotation, memo)
+                if annotation is UNRESOLVED_FORWARDREF:
                     return
             elif (origin_type := get_origin(annotation)) is Annotated:
                 annotation, *extras_ = get_args(annotation)
                 extras = (*extras_, *extras)
+            elif type(origin_type) in type_alias_types and get_args(annotation):
+                if seen_aliases is None:
+                    seen_aliases = set()
+
+                annotation = _expand_parametrized_aliases(annotation, seen_aliases)
+                if annotation is None:
+                    return
             else:
                 break
 
+        extractors = _mock_extractors.get()
+        if extractors and _check_mock(value, annotation, extractors, memo):
+            return
         if isinstance(value, Mock):
             return
 
@@ -1281,6 +1974,7 @@ origin_type_checkers: dict[
     Callable: check_callable,
     collections.abc.Callable: check_callable,
     complex: check_number,
+    collections.deque: check_sequence,
     dict: check_mapping,
     Dict: check_mapping,
     float: check_number,
@@ -1295,15 +1989,20 @@ origin_type_checkers: dict[
     typing.Literal: check_literal,
     Mapping: check_mapping,
     MutableMapping: check_mapping,
+    MutableSequence: check_sequence,
+    MutableSet: check_set,
     re.Match: check_pattern_or_match,
     Match: check_pattern_or_match,
     None: check_none,
+    typing.NoReturn: check_never,
     re.Pattern: check_pattern_or_match,
     Pattern: check_pattern_or_match,
     collections.Counter: check_counter,
     Counter: check_counter,
     collections.abc.Mapping: check_mapping,
     collections.abc.MutableMapping: check_mapping,
+    collections.abc.MutableSequence: check_sequence,
+    collections.abc.MutableSet: check_set,
     collections.ChainMap: check_mapping,
     ChainMap: check_mapping,
     collections.defaultdict: check_mapping,
@@ -1337,15 +2036,18 @@ origin_type_checkers: dict[
     # It's best to err on the safe side and just always specify these.
     typing_extensions.Literal: check_literal,
     typing_extensions.LiteralString: check_literal_string,
+    typing_extensions.Never: check_never,
     typing_extensions.Self: check_self,
     typing_extensions.TypeGuard: check_typeguard,
     typing_extensions.TypeIs: check_typeguard,
 }
 
 if sys.version_info >= (3, 11):
-    origin_type_checkers.update(
-        {typing.LiteralString: check_literal_string, typing.Self: check_self}
-    )
+    origin_type_checkers.update({
+        typing.LiteralString: check_literal_string,
+        typing.Never: check_never,
+        typing.Self: check_self,
+    })
 
 if sys.version_info >= (3, 13):
     origin_type_checkers[typing.TypeIs] = check_typeguard
@@ -1356,9 +2058,25 @@ else:
     type_alias_types = (typing_extensions.TypeAliasType,)
 
 
-def builtin_checker_lookup(
+def builtin_checker_lookup(  # noqa: C901
     origin_type: Any, args: tuple[Any, ...], extras: tuple[Any, ...]
 ) -> TypeCheckerCallable | None:
+    if (
+        extras
+        and (origin_type is int or origin_type is float or origin_type is complex)
+        and any(extra is NoBool or type(extra) is NoBool for extra in extras)
+    ):
+        return check_number_without_bool
+
+    if (
+        extras
+        and (origin_type is Callable or origin_type is collections.abc.Callable)
+        and any(
+            item is CheckSignature or type(item) is CheckSignature for item in extras
+        )
+    ):
+        return _check_callable_annotations
+
     checker = origin_type_checkers.get(origin_type)
     if checker is not None:
         return checker

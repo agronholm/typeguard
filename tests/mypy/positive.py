@@ -1,6 +1,8 @@
 from typing import Callable
 
-from typeguard import typechecked
+from typing_extensions import assert_type
+
+from typeguard import TypeCheckError, TypeCheckMemo, check_type, typechecked
 
 
 @typechecked
@@ -53,3 +55,19 @@ def create_myclass_checked(x: int) -> MyClass:
 
 get_value(create_myclass(3))
 get_value_checked(create_myclass_checked(1))
+
+
+def recover(exc: TypeCheckError, memo: TypeCheckMemo) -> str:
+    return "invalid"
+
+
+assert_type(check_type("x", int, typecheck_fail_callback=recover), int)
+assert_type(
+    check_type(
+        "x",
+        int,
+        typecheck_fail_callback=recover,
+        return_callback_result=True,
+    ),
+    int | str,
+)

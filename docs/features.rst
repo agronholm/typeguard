@@ -12,13 +12,19 @@ The following type checks are implemented in Typeguard:
 * Types of values returned from instrumented functions
 * Types of values yielded from instrumented generator functions
 * Types of values sent to instrumented generator functions
-* Types of values assigned to local variables within instrumented functions
+* Types of values assigned to local variables within instrumented functions,
+  including previously annotated names bound by ``for``, ``async for``,
+  ``with ... as`` and ``async with ... as``. These are checked right after Python
+  binds the target -- before the loop body runs, or before the next context
+  manager in the same ``with`` statement is entered.
 
 What does Typeguard NOT check?
 ------------------------------
 
 The following type checks are not yet supported in Typeguard:
 
+* Local variable bindings in exception handlers (``except ... as``), pattern
+  matching (``match``/``case``), imports (``import ... as``) and comprehensions
 * Types of values assigned to class or instance variables
 * Types of values assigned to global or nonlocal variables
 * Stubs defined with :func:`@overload <typing.overload>` (the implementation is checked
@@ -34,18 +40,21 @@ Other limitations
 Local references to nested classes
 ++++++++++++++++++++++++++++++++++
 
-Forward references from methods pointing to non-local nested classes cannot currently be
-resolved::
+When individual methods are instrumented with :func:`@typechecked <typechecked>`, forward
+references pointing to nested classes cannot currently be resolved::
 
     class Outer:
         class Inner:
             pass
 
-        # Cannot be resolved as the name is no longer available
+        # Cannot be resolved by @typechecked as the class does not exist yet when the
+        # method is recompiled
+        @typechecked
         def method(self) -> "Inner":
             return Outer.Inner()
 
-This shortcoming may be resolved in a future release.
+The import hook does not have this limitation because it instruments the complete class
+before compiling it.
 
 Using :func:`@typechecked <typechecked>` on top of other decorators
 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -65,6 +74,13 @@ As of version 4.3.0, Typeguard can check instances and classes against Protocols
 regardless of whether they were annotated with
 :func:`@runtime_checkable <typing.runtime_checkable>`.
 
+Protocol keyword-only parameters can be implemented as positional-or-keyword
+parameters, provided the implementation accepts every call permitted by the protocol.
+For example, a method declared as ``send(*, value=0)`` can be implemented as
+``send(value=0)``. Declaring ``send(value)`` would reject the valid call ``send()``.
+Adding ``*args`` does not allow an implementation to rename a required parameter
+that callers may supply by keyword.
+
 The only current limitation is that argument annotations are not checked for
 compatibility, however this should be covered by static type checkers pretty well.
 
@@ -72,7 +88,7 @@ Special considerations for ``if TYPE_CHECKING:``
 ------------------------------------------------
 
 Both the import hook and :func:`@typechecked <typechecked>` avoid checking against
-anything imported in a module-level ``if TYPE_CHECKING:`` (or
+names defined or imported in a module-level ``if TYPE_CHECKING:`` (or
 ``if typing.TYPE_CHECKING:``) block, since those types will not be available at run
 time. Therefore, no errors or warnings are emitted for such annotations, even when they
 would normally not be found.
@@ -184,10 +200,12 @@ The following types from the standard library have specialized support:
        | :class:`collections.abc.MutableMapping`
      - Keys and values are typechecked
    * - :class:`typing.NamedTuple`
-     - Field values are typechecked
+     - Field values are checked using the type arguments of the named tuple
+       or its specialized bases.
    * - | :class:`typing.Never`
        | :class:`typing.NoReturn`
-     - Supported in argument and return type annotations
+     - No value is compatible with either annotation, including when nested inside
+       another supported annotation
    * - :class:`typing.Protocol`
      - Run-time protocols are checked with :func:`isinstance`, others are ignored
    * - :class:`typing.Self`
@@ -213,12 +231,20 @@ The following types from the standard library have specialized support:
        | :data:`typing.TypeIs`
      - Checked as :class:`bool`
    * - :class:`typing.TypedDict`
-     - Contents are typechecked; On Python 3.8 and earlier, ``total`` from superclasses
+     - Field types include type arguments supplied on the class or its bases.
+       On Python 3.11, ``typing.TypedDict`` can discard the bases of an indirect
+       subclass. Typeguard can recover simple base names when the class source
+       and the original names are available. Use ``typing_extensions.TypedDict``
+       on that version to retain the bases even without source code.
+
+       On Python 3.8 and earlier, ``total`` from superclasses
        is not respected (see `#101`_ for more information); On Python 3.9.0, false
        positives can happen when constructing :class:`typing.TypedDict` classes using
        old-style syntax (see `issue 42059`_)
    * - :class:`typing.TypeVar`
-     - Constraints and bound types are typechecked
+     - Constraints and bound types are checked. Enable
+       ``check_generic_bases`` to also check concrete arguments inherited
+       from a generic base class.
    * - :class:`typing.Union`
      - :pep:`604` unions are supported on all Python versions when
        ``from __future__ import annotations`` is used

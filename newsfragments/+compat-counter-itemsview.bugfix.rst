@@ -1,0 +1,1 @@
+Fixed ``is_type_compatible()`` rejecting ``Counter`` and ``ItemsView`` sources against mapping and item collection targets, and treated mapping views and context managers as covariant in their type arguments.
