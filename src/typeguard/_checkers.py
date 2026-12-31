@@ -35,6 +35,7 @@ from typing import (
     Counter,
     DefaultDict,
     Dict,
+    Final,
     ForwardRef,
     ItemsView,
     KeysView,
@@ -52,6 +53,9 @@ from typing import (
     TypeVar,
     Union,
     ValuesView,
+)
+from typing import (
+    Iterable as TypingIterable,
 )
 from unittest.mock import Mock
 from weakref import WeakKeyDictionary
@@ -266,18 +270,40 @@ def check_callable(  # noqa: C901
                 elif param.kind == Parameter.VAR_POSITIONAL:
                     has_varargs = True
 
-            if num_mandatory_pos_args > len(argument_types):
+            # Expand any unpacked tuple or TypeVarTuple (PEP 646) into the number of
+            # arguments that are always passed and the variadic part, if there is one
+            num_expected_args = 0
+            variadic_type: Any = _missing
+            for argument, variadic in _iter_callable_args(argument_types):
+                if variadic:
+                    variadic_type = argument
+                else:
+                    num_expected_args += 1
+
+            # A TypeVarTuple or *tuple[Any, ...] stands for any number of arguments that
+            # suits the callable, while *tuple[X, ...] requires it to accept them all
+            is_flexible = variadic_type is Any
+            expected = str(num_expected_args)
+            if variadic_type is not _missing:
+                expected = f"at least {expected}"
+
+            if num_mandatory_pos_args > num_expected_args and not is_flexible:
                 raise TypeCheckError(
                     f"has too many mandatory positional arguments in its declaration; "
-                    f"expected {len(argument_types)} but {num_mandatory_pos_args} "
+                    f"expected {expected} but {num_mandatory_pos_args} "
                     f"mandatory positional argument(s) declared"
                 )
-            elif not has_varargs and num_positional_args < len(argument_types):
-                raise TypeCheckError(
-                    f"has too few arguments in its declaration; expected "
-                    f"{len(argument_types)} but {num_positional_args} argument(s) "
-                    f"declared"
-                )
+            elif not has_varargs:
+                if num_positional_args < num_expected_args:
+                    raise TypeCheckError(
+                        f"has too few arguments in its declaration; expected "
+                        f"{expected} but {num_positional_args} argument(s) "
+                        f"declared"
+                    )
+                elif variadic_type is not _missing and not is_flexible:
+                    raise TypeCheckError(
+                        "should accept variable positional arguments but doesn't"
+                    )
 
         if check_annotations:
             from ._compat import check_callable_annotations
@@ -717,6 +743,18 @@ def check_sequence(
                 raise
 
 
+def check_user_list(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.UserList):
+        raise TypeCheckError("is not an instance of collections.UserList")
+
+    check_sequence(value, origin_type, args, memo)
+
+
 def check_collection(
     value: Any,
     origin_type: Any,
@@ -739,6 +777,23 @@ def check_collection(
             except TypeCheckError as exc:
                 exc.append_path_element(f"item {i}")
                 raise
+
+
+def check_iterable(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.abc.Iterable):
+        raise TypeCheckError("is not an iterable")
+
+    # Even a fresh iterator can be backed by a shared stream. Only sample
+    # collections, and never advance an iterator supplied by the caller.
+    if isinstance(value, collections.abc.Collection) and not isinstance(
+        value, collections.abc.Iterator
+    ):
+        check_collection(value, origin_type, args, memo)
 
 
 def check_set(  # noqa: C901
@@ -769,7 +824,38 @@ def check_set(  # noqa: C901
                 raise
 
 
-def _get_unpacked_tuple_args(param: Any) -> tuple[Any, ...] | None:
+def _iter_callable_args(
+    arguments: list[Any],
+) -> collections.abc.Iterator[tuple[Any, bool]]:
+    # Keep ancestors local to each branch. The same pack can be used twice.
+    pending: list[tuple[Any, dict[Any, Any]]] = [
+        (arg, {}) for arg in reversed(arguments)
+    ]
+    while pending:
+        arg, aliases = pending.pop()
+        unpacked = _get_unpacked_tuple_args(arg, aliases)
+        if unpacked is None:
+            yield arg, False
+        elif unpacked and unpacked[-1] is Ellipsis:
+            yield unpacked[0], True
+        else:
+            pending.extend((child, aliases.copy()) for child in reversed(unpacked))
+
+
+def _pack_size(annotation: Any) -> int:
+    # Count the supplied arguments only, without expanding alias definitions.
+    size = 0
+    pending = [annotation]
+    while pending:
+        size += 1
+        pending.extend(get_args(pending.pop()))
+
+    return size
+
+
+def _get_unpacked_tuple_args(
+    param: Any, aliases: dict[Any, Any] | None = None
+) -> tuple[Any, ...] | None:
     """
     Return the type arguments of an unpacked tuple (``*tuple[str, ...]`` or
     ``Unpack[tuple[str, ...]]``), or ``None`` if ``param`` is not one.
@@ -785,11 +871,29 @@ def _get_unpacked_tuple_args(param: Any) -> tuple[Any, ...] | None:
         origin is typing_extensions.Unpack or origin is getattr(typing, "Unpack", None)
     ):
         inner = get_args(param)[0]
-        while type(inner) in type_alias_types or get_origin(inner) is Annotated:
-            if type(inner) in type_alias_types:
-                inner = inner.__value__
-            else:
-                inner = inner.__origin__
+        if aliases is None:
+            aliases = {}
+
+        while True:
+            origin = get_origin(inner)
+            if origin is Annotated:
+                inner = get_args(inner)[0]
+                continue
+
+            alias = origin if type(origin) in type_alias_types else inner
+            if type(alias) not in type_alias_types:
+                break
+            # A nested wrapper such as Identity[Identity[Pair[int]]] consumes
+            # arguments. Repeating an alias without shrinking is a cycle.
+            if alias in aliases and _pack_size(inner) >= _pack_size(aliases[alias]):
+                raise TypeCheckError("cannot unpack a recursive type alias")
+
+            aliases[alias] = inner
+            inner = (
+                substitute_type_alias_args(alias, get_args(inner))
+                if alias is origin
+                else alias.__value__
+            )
 
         if inner is not Tuple and get_origin(inner) in (tuple, Tuple):
             # On Python 3.10, get_args(tuple[()]) returns ((),) rather than ()
@@ -1036,8 +1140,15 @@ def _check_class_member(  # noqa: C901
                     return
             else:
                 expected_class = expected_class.__value__
-        elif get_origin(expected_class) is Annotated:
+        elif (origin := get_origin(expected_class)) is Annotated:
             expected_class = get_args(expected_class)[0]
+        elif type(origin) in type_alias_types and get_args(expected_class):
+            if seen is None:
+                seen = set()
+
+            expected_class = _expand_parametrized_aliases(expected_class, seen)
+            if expected_class is _missing:
+                return
         elif expected_class.__class__ is NewType:
             expected_class = expected_class.__supertype__
         else:
@@ -1063,6 +1174,9 @@ def _check_class_member(  # noqa: C901
             )
     elif get_origin(expected_class) in (Union, UnionType):
         if seen:
+            if ancestors and not ancestors.isdisjoint(seen):
+                raise TypeCheckError("recursive reference to an enclosing union")
+
             ancestors = ancestors | seen if ancestors else seen
 
         errors: dict[str, TypeCheckError] = {}
@@ -1866,13 +1980,47 @@ def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
     return tuple(freeze(arg) for arg in args)
 
 
+def _expansion_argument(arg: Any) -> Any:
+    # A concrete container ends alias expansion, even when its items grow
+    # indefinitely along a recursive branch (A[T] = T | A[list[T]]). Keep this
+    # simplification local to expansion. Type comparisons need the item types.
+    while (origin := get_origin(arg)) is Annotated:
+        arg = get_args(arg)[0]
+
+    if (
+        isclass(origin)
+        and origin not in (Union, UnionType)
+        and not is_typeddict(origin)
+    ):
+        return origin
+    return arg
+
+
+def _has_fixed_alias_cycle(alias: Any) -> bool:
+    """Follow alias definitions only while their outer target is fixed."""
+    seen: set[int] = set()
+    while type(alias) in type_alias_types:
+        if id(alias) in seen:
+            return True
+
+        seen.add(id(alias))
+        target = alias.__value__
+        while get_origin(target) is Annotated:
+            target = get_args(target)[0]
+
+        origin = get_origin(target)
+        alias = target if origin is None else origin
+
+    return False
+
+
 def _expand_parametrized_aliases(
     annotation: Any, seen_aliases: set[tuple[int, tuple[Any, ...]]]
-) -> Any | None:
+) -> Any:
     """Substitute parametrized aliases until the annotation is not one of them.
 
     Leave bare aliases for the normal lookup loop, which preserves their
-    metadata. Return None if a parametrized alias repeats.
+    metadata. Return _missing for a cycle, since None is a valid alias argument.
     """
 
     while True:
@@ -1880,9 +2028,11 @@ def _expand_parametrized_aliases(
         if type(origin_type) not in type_alias_types or not get_args(annotation):
             return annotation
         args = get_args(annotation)
-        key = (id(origin_type), _hashable_alias_args(args))
-        if key in seen_aliases:
-            return None
+        key_args = tuple(_expansion_argument(arg) for arg in args)
+        key = (id(origin_type), _hashable_alias_args(key_args))
+        # Growing aliases such as A[T] = A[list[T]] never repeat a key.
+        if key in seen_aliases or _has_fixed_alias_cycle(origin_type):
+            return _missing
         seen_aliases.add(key)
         annotation = substitute_type_alias_args(origin_type, args)
 
@@ -1957,12 +2107,14 @@ def check_type_internal(  # noqa: C901
             elif (origin_type := get_origin(annotation)) is Annotated:
                 annotation, *extras_ = get_args(annotation)
                 extras = (*extras_, *extras)
+            elif origin_type is Final:
+                annotation = get_args(annotation)[0]
             elif type(origin_type) in type_alias_types and get_args(annotation):
                 if seen_aliases is None:
                     seen_aliases = set()
 
                 annotation = _expand_parametrized_aliases(annotation, seen_aliases)
-                if annotation is None:
+                if annotation is _missing:
                     return
             else:
                 break
@@ -2071,11 +2223,14 @@ origin_type_checkers: dict[
     collections.OrderedDict: check_mapping,
     OrderedDict: check_mapping,
     collections.UserDict: check_mapping,
+    collections.UserList: check_user_list,
     types.MappingProxyType: check_mapping,
     Sequence: check_sequence,
     collections.abc.Sequence: check_sequence,
     Collection: check_collection,
     collections.abc.Collection: check_collection,
+    TypingIterable: check_iterable,
+    collections.abc.Iterable: check_iterable,
     Reversible: check_collection,
     collections.abc.Reversible: check_collection,
     collections.abc.Set: check_set,

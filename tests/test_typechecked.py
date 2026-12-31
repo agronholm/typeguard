@@ -18,6 +18,7 @@ from typing import (
     AsyncIterable,
     AsyncIterator,
     Dict,
+    Final,
     Generator,
     Iterable,
     Iterator,
@@ -781,6 +782,24 @@ def test_method_with_siblings_keeps_super_and_enclosing_closure():
         child.value("1")
 
 
+@pytest.mark.parametrize("metadata", [None, ("unrelated",)])
+def test_nested_function_ignores_unrelated_type_params(metadata):
+    __type_params__ = metadata
+
+    class Local:
+        pass
+
+    @typechecked
+    def convert(item: Local) -> Local:
+        return item
+
+    assert __type_params__ is metadata
+    item = Local()
+    assert convert(item) is item
+    with pytest.raises(TypeCheckError):
+        convert("wrong")
+
+
 def test_retain_dunder_attributes():
     @typechecked
     def foo(x: int, y: str = "foo") -> None:
@@ -1486,3 +1505,13 @@ class TestInjectedNameCollisions:
             assert module.foo(1) == 1
         finally:
             sys.modules.pop(name, None)
+
+
+def test_final_variable_assignment():
+    @typechecked
+    def foo() -> None:
+        x: Final[int] = "a"  # noqa: F841
+
+    pytest.raises(TypeCheckError, foo).match(
+        r"value assigned to x \(str\) is not an instance of int"
+    )

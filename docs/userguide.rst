@@ -130,6 +130,11 @@ the second is what the receiver accepts::
 A read-only sequence of integers can expose booleans. A mutable list of
 integers would allow a caller to insert an integer into a list of booleans.
 
+For two ``TypedDict`` types, the comparison checks required and optional keys,
+including the rules for closed dictionaries and typed extra items. A read-only
+field accepts a more specific value type. A mutable field must allow reading
+and writing, so its value types must be compatible in both directions.
+
 For a pipeline, :func:`functions_compatible` checks whether a consumer can
 take its producer's result as its only positional argument::
 
@@ -187,6 +192,12 @@ Here the callable must accept every allowed input and its result must fit the
 requested return type. Optional extra arguments may be omitted. An ellipsis
 in the callable type leaves the arguments unchecked, and an ``Any`` result
 leaves the return annotation unchecked.
+
+Fixed unpacked tuples describe one position per element. A typed variadic
+tuple must work for every length, including zero. For an unbound
+``TypeVarTuple`` or an unpacked ``tuple[Any, ...]``, the checker looks for a
+call shape that fits the declared prefix and suffix. The unspecified elements
+do not constrain parameter types.
 
 The marker requires an inspectable signature with annotations for the checked
 positions. It accepts resolved annotations and simple names in strings.
