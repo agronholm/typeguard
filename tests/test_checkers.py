@@ -3132,6 +3132,78 @@ class TestIntersectingProtocol:
             check_type(subject, predicate_type)
 
 
+class TestIOClass:
+    def test_generic_subclass(self) -> None:
+        T = TypeVar("T")
+
+        class Stream(StringIO, Generic[T]):
+            pass
+
+        check_type(Stream[int], type[TextIO])
+        with pytest.raises(TypeCheckError, match="not a binary I/O class"):
+            check_type(Stream[int], type[IO[bytes]])
+
+    @pytest.mark.parametrize("alias", [Literal[1], Union[int, str]])
+    def test_non_class_alias(self, alias: Any) -> None:
+        with pytest.raises(TypeCheckError):
+            check_type(alias, type[IO])
+
+    def test_explicit_subclass(self) -> None:
+        class Stream(TextIO):
+            pass
+
+        check_type(Stream, type[TextIO])
+        check_type(Stream, type[IO])
+
+    @pytest.mark.parametrize("mode", ["w+", "w+b"])
+    def test_spooled_subclass(self, mode: str) -> None:
+        class Stream(SpooledTemporaryFile):
+            pass
+
+        check_type(Stream, type[TextIO])
+        check_type(Stream, type[BinaryIO])
+        expected, other = (BinaryIO, TextIO) if "b" in mode else (TextIO, BinaryIO)
+        with Stream(mode=mode) as stream:
+            for rolled_over in (False, True):
+                if rolled_over:
+                    stream.rollover()
+
+                check_type(stream, expected)
+                with pytest.raises(TypeCheckError):
+                    check_type(stream, other)
+
+    @pytest.mark.parametrize(
+        "cls, annotation",
+        [
+            pytest.param(StringIO, Type[IO], id="io"),
+            pytest.param(StringIO, Type[IO[str]], id="io_str"),
+            pytest.param(StringIO, Type[TextIO], id="textio"),
+            pytest.param(BytesIO, Type[IO[bytes]], id="io_bytes"),
+            pytest.param(BytesIO, Type[BinaryIO], id="binaryio"),
+            pytest.param(SpooledTemporaryFile, Type[TextIO], id="spooled_text"),
+            pytest.param(SpooledTemporaryFile, Type[BinaryIO], id="spooled_binary"),
+        ],
+    )
+    def test_match(self, cls: type, annotation: Any) -> None:
+        check_type(cls, annotation)
+
+    @pytest.mark.parametrize(
+        "cls, annotation, message",
+        [
+            pytest.param(int, Type[IO], "is not an I/O class", id="io"),
+            pytest.param(
+                BytesIO, Type[TextIO], "is not a text based I/O class", id="textio"
+            ),
+            pytest.param(
+                StringIO, Type[IO[bytes]], "is not a binary I/O class", id="io_bytes"
+            ),
+        ],
+    )
+    def test_mismatch(self, cls: type, annotation: Any, message: str) -> None:
+        with pytest.raises(TypeCheckError, match=message):
+            check_type(cls, annotation)
+
+
 class TestProtocol:
     @pytest.mark.parametrize("instantiate", [True, False], ids=["instance", "class"])
     @pytest.mark.parametrize("default", [False, True], ids=["required", "defaulted"])

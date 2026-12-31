@@ -1151,16 +1151,42 @@ def _check_class_member(  # noqa: C901
         finally:
             del errors  # avoid creating ref cycle
     else:
-        if isinstance(expected_class, generic_alias_types):
-            expected_class = get_origin(expected_class)
-
         if isinstance(value, generic_alias_types):
             value = get_origin(value)
+
+        if (get_origin(expected_class) or expected_class) in (IO, TextIO, BinaryIO):
+            _check_io_class(value, expected_class)
+            return
+
+        if isinstance(expected_class, generic_alias_types):
+            expected_class = get_origin(expected_class)
 
         if not issubclass(value, expected_class):
             raise TypeCheckError(
                 f"is not a subclass of {qualified_name(expected_class)}"
             )
+
+
+def _check_io_class(value: Any, expected_class: Any) -> None:
+    if not isclass(value):
+        raise TypeCheckError("is not a class")
+
+    origin_type = get_origin(expected_class) or expected_class
+    args = get_args(expected_class)
+
+    # Preserve explicit typing.IO subclasses. The mode of a spooled file
+    # can only be checked on the actual instance.
+    if issubclass(value, (origin_type, SpooledTemporaryFile)):
+        return
+
+    if origin_type is TextIO or args == (str,):
+        if not issubclass(value, TextIOBase):
+            raise TypeCheckError("is not a text based I/O class")
+    elif origin_type is BinaryIO or args == (bytes,):
+        if not issubclass(value, (RawIOBase, BufferedIOBase)):
+            raise TypeCheckError("is not a binary I/O class")
+    elif not issubclass(value, IOBase):
+        raise TypeCheckError("is not an I/O class")
 
 
 def check_newtype(

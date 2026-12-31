@@ -71,6 +71,18 @@ row, you can pass ``argname`` to make it clear which one failed::
         # Raises TypeCheckError: settings['timeout'] (str) is not an instance of int
         check_type(settings[key], expected_type, argname=f"settings[{key!r}]")
 
+Checking I/O classes
+--------------------
+
+Use ``type[TextIO]`` or ``type[IO[str]]`` to check a text stream class such as
+:class:`io.StringIO`. For a binary stream class such as :class:`io.BytesIO`,
+use ``type[BinaryIO]`` or ``type[IO[bytes]]``.
+
+The mode of :class:`tempfile.SpooledTemporaryFile` and its subclasses is chosen
+when the file is opened, so the class can satisfy either check. Check the
+instance against ``TextIO`` or ``BinaryIO`` to verify its actual mode.
+
+
 Returning a fallback from a failed check
 ----------------------------------------
 
