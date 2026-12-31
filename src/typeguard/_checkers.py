@@ -35,6 +35,7 @@ from typing import (
     Counter,
     DefaultDict,
     Dict,
+    Final,
     ForwardRef,
     ItemsView,
     KeysView,
@@ -52,6 +53,9 @@ from typing import (
     TypeVar,
     Union,
     ValuesView,
+)
+from typing import (
+    Iterable as TypingIterable,
 )
 from unittest.mock import Mock
 from weakref import WeakKeyDictionary
@@ -704,6 +708,18 @@ def check_sequence(
                 raise
 
 
+def check_user_list(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.UserList):
+        raise TypeCheckError("is not an instance of collections.UserList")
+
+    check_sequence(value, origin_type, args, memo)
+
+
 def check_collection(
     value: Any,
     origin_type: Any,
@@ -726,6 +742,23 @@ def check_collection(
             except TypeCheckError as exc:
                 exc.append_path_element(f"item {i}")
                 raise
+
+
+def check_iterable(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    if not isinstance(value, collections.abc.Iterable):
+        raise TypeCheckError("is not an iterable")
+
+    # Even a fresh iterator can be backed by a shared stream. Only sample
+    # collections, and never advance an iterator supplied by the caller.
+    if isinstance(value, collections.abc.Collection) and not isinstance(
+        value, collections.abc.Iterator
+    ):
+        check_collection(value, origin_type, args, memo)
 
 
 def check_set(  # noqa: C901
@@ -993,8 +1026,15 @@ def _check_class_member(  # noqa: C901
                     return
             else:
                 expected_class = expected_class.__value__
-        elif get_origin(expected_class) is Annotated:
+        elif (origin := get_origin(expected_class)) is Annotated:
             expected_class = get_args(expected_class)[0]
+        elif type(origin) in type_alias_types and get_args(expected_class):
+            if seen is None:
+                seen = set()
+
+            expected_class = _expand_parametrized_aliases(expected_class, seen)
+            if expected_class is _missing:
+                return
         elif expected_class.__class__ is NewType:
             expected_class = expected_class.__supertype__
         else:
@@ -1015,6 +1055,9 @@ def _check_class_member(  # noqa: C901
         check_typevar(value, expected_class, (), memo, subclass_check=True)
     elif get_origin(expected_class) in (Union, UnionType):
         if seen:
+            if ancestors and not ancestors.isdisjoint(seen):
+                raise TypeCheckError("recursive reference to an enclosing union")
+
             ancestors = ancestors | seen if ancestors else seen
 
         errors: dict[str, TypeCheckError] = {}
@@ -1824,13 +1867,47 @@ def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
     return tuple(freeze(arg) for arg in args)
 
 
+def _expansion_argument(arg: Any) -> Any:
+    # A concrete container ends alias expansion, even when its items grow
+    # indefinitely along a recursive branch (A[T] = T | A[list[T]]). Keep this
+    # simplification local to expansion. Type comparisons need the item types.
+    while (origin := get_origin(arg)) is Annotated:
+        arg = get_args(arg)[0]
+
+    if (
+        isclass(origin)
+        and origin not in (Union, UnionType)
+        and not is_typeddict(origin)
+    ):
+        return origin
+    return arg
+
+
+def _has_fixed_alias_cycle(alias: Any) -> bool:
+    """Follow alias definitions only while their outer target is fixed."""
+    seen: set[int] = set()
+    while type(alias) in type_alias_types:
+        if id(alias) in seen:
+            return True
+
+        seen.add(id(alias))
+        target = alias.__value__
+        while get_origin(target) is Annotated:
+            target = get_args(target)[0]
+
+        origin = get_origin(target)
+        alias = target if origin is None else origin
+
+    return False
+
+
 def _expand_parametrized_aliases(
     annotation: Any, seen_aliases: set[tuple[int, tuple[Any, ...]]]
-) -> Any | None:
+) -> Any:
     """Substitute parametrized aliases until the annotation is not one of them.
 
     Leave bare aliases for the normal lookup loop, which preserves their
-    metadata. Return None if a parametrized alias repeats.
+    metadata. Return _missing for a cycle, since None is a valid alias argument.
     """
 
     while True:
@@ -1838,9 +1915,11 @@ def _expand_parametrized_aliases(
         if type(origin_type) not in type_alias_types or not get_args(annotation):
             return annotation
         args = get_args(annotation)
-        key = (id(origin_type), _hashable_alias_args(args))
-        if key in seen_aliases:
-            return None
+        key_args = tuple(_expansion_argument(arg) for arg in args)
+        key = (id(origin_type), _hashable_alias_args(key_args))
+        # Growing aliases such as A[T] = A[list[T]] never repeat a key.
+        if key in seen_aliases or _has_fixed_alias_cycle(origin_type):
+            return _missing
         seen_aliases.add(key)
         annotation = substitute_type_alias_args(origin_type, args)
 
@@ -1915,12 +1994,14 @@ def check_type_internal(  # noqa: C901
             elif (origin_type := get_origin(annotation)) is Annotated:
                 annotation, *extras_ = get_args(annotation)
                 extras = (*extras_, *extras)
+            elif origin_type is Final:
+                annotation = get_args(annotation)[0]
             elif type(origin_type) in type_alias_types and get_args(annotation):
                 if seen_aliases is None:
                     seen_aliases = set()
 
                 annotation = _expand_parametrized_aliases(annotation, seen_aliases)
-                if annotation is None:
+                if annotation is _missing:
                     return
             else:
                 break
@@ -2029,11 +2110,14 @@ origin_type_checkers: dict[
     collections.OrderedDict: check_mapping,
     OrderedDict: check_mapping,
     collections.UserDict: check_mapping,
+    collections.UserList: check_user_list,
     types.MappingProxyType: check_mapping,
     Sequence: check_sequence,
     collections.abc.Sequence: check_sequence,
     Collection: check_collection,
     collections.abc.Collection: check_collection,
+    TypingIterable: check_iterable,
+    collections.abc.Iterable: check_iterable,
     Reversible: check_collection,
     collections.abc.Reversible: check_collection,
     collections.abc.Set: check_set,

@@ -263,6 +263,17 @@ def test_parameterized_alias() -> None:
     assert not is_type_compatible(alias[str], list[int])
 
 
+def test_nested_alias_comparisons_keep_container_items() -> None:
+    Identity = TypeAliasType("Identity", T, type_params=(T,))
+    numbers = Identity[list[Identity[list[int]]]]
+    strings = Identity[list[Identity[list[str]]]]
+    assert is_type_compatible(numbers, Identity[list[Identity[list[int]]]])
+    assert not is_type_compatible(numbers, strings)
+    assert is_type_compatible(
+        Identity[tuple[Identity[tuple[bool]]]], Identity[tuple[Identity[tuple[int]]]]
+    )
+
+
 def test_known_sequence_items() -> None:
     assert is_type_compatible(str, Sequence[str], strict=True)
     assert is_type_compatible(bytes, Iterable[int], strict=True)

@@ -187,6 +187,10 @@ The following types from the standard library have specialized support:
      - Keys and values are typechecked
    * - :class:`typing.IO`
      - Specialized instance checks are performed
+   * - | :class:`typing.Iterable`
+       | :class:`collections.abc.Iterable`
+     - Items are checked for collections according to the collection check strategy.
+       Iterators and other streams are left untouched.
    * - | :class:`list`
        | :class:`typing.List`
      - Contents are typechecked

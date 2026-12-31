@@ -31,6 +31,7 @@ from typing import (
     DefaultDict,
     Deque,
     Dict,
+    Final,
     ForwardRef,
     FrozenSet,
     ItemsView,
@@ -749,6 +750,33 @@ class TestMappingSubclasses:
                 annotation[str, int],
                 collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
             ).match("is not an instance of int")
+
+
+class TestUserList:
+    def test_valid(self):
+        check_type(collections.UserList(["a"]), collections.UserList[str])
+
+    def test_bad_item_type(self):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            collections.UserList([1]),
+            collections.UserList[str],
+        ).match("item 0 of collections.UserList is not an instance of str")
+
+    def test_plain_list_is_rejected(self):
+        pytest.raises(
+            TypeCheckError, check_type, ["a"], collections.UserList[str]
+        ).match("list is not an instance of collections.UserList")
+
+    def test_full_check_fail(self):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            collections.UserList(["a", 1]),
+            collections.UserList[str],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        ).match("item 1 of collections.UserList is not an instance of str")
 
 
 class TestUserDictAndMappingProxy:
@@ -1705,6 +1733,86 @@ class TestCollectionAndReversible:
         check_type({1, 2}, Collection[int])
 
 
+class TestIterable:
+    @pytest.mark.parametrize("strategy", list(CollectionCheckStrategy))
+    @pytest.mark.parametrize("forward", [False, True])
+    def test_shared_iterator_not_consumed(self, strategy, forward) -> None:
+        class Stream:
+            def __init__(self):
+                self.values = iter([1, 2, 3])
+
+            def __iter__(self):
+                if forward:
+                    return (value for value in self.values)
+
+                return self.values
+
+        stream = Stream()
+        check_type(stream, Iterable[int], collection_check_strategy=strategy)
+        assert list(stream) == [1, 2, 3]
+
+    def test_bad_type(self):
+        pytest.raises(TypeCheckError, check_type, 5, Iterable[int]).match(
+            "int is not an iterable"
+        )
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param([1, 2], id="list"),
+            pytest.param((1, 2), id="tuple"),
+            pytest.param({1: "a"}, id="dict"),
+            pytest.param(range(3), id="range"),
+            pytest.param({1, 2}, id="set"),
+        ],
+    )
+    def test_valid(self, value):
+        check_type(value, Iterable[int])
+
+    def test_unparametrized(self):
+        check_type([1, "a"], Iterable)
+
+    def test_empty(self):
+        check_type([], Iterable[int])
+
+    def test_first_check_fail(self):
+        pytest.raises(TypeCheckError, check_type, ["bb"], Iterable[int]).match(
+            "item 0 of list is not an instance of int"
+        )
+
+    def test_full_check_fail(self):
+        pytest.raises(
+            TypeCheckError,
+            check_type,
+            [1, "bb"],
+            Iterable[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        ).match("item 1 of list is not an instance of int")
+
+    def test_dict_keys_are_checked(self):
+        pytest.raises(TypeCheckError, check_type, {"a": 1}, Iterable[int]).match(
+            "item 0 of dict is not an instance of int"
+        )
+
+    def test_iterator_is_not_consumed(self):
+        iterator = iter(["bb"])
+        check_type(
+            iterator,
+            Iterable[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        )
+        assert next(iterator) == "bb"
+
+    def test_generator_is_not_consumed(self):
+        generator = (item for item in ["bb"])
+        check_type(
+            generator,
+            Iterable[int],
+            collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+        )
+        assert next(generator) == "bb"
+
+
 @pytest.mark.parametrize(
     "deque_type",
     [
@@ -2512,6 +2620,34 @@ class TestTypeAliasType:
 
     def test_parametrized_valid(self):
         check_type([1], self.Boxed[int])
+
+    def test_parametrized_class_alias(self):
+        check_type(list, type[self.Boxed[int]])
+        with pytest.raises(TypeCheckError, match="is not a subclass of list"):
+            check_type(dict, type[self.Boxed[int]])
+
+    def test_nested_class_alias(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        check_type(bool, type[Identity[Identity[int]]])
+        with pytest.raises(TypeCheckError, match="is not a subclass of int"):
+            check_type(str, type[Identity[Identity[int]]])
+
+    def test_nested_annotated_class_alias(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        alias = Identity[Annotated[Identity[Annotated[int, "inner"]], "outer"]]
+        check_type(bool, type[alias])
+        with pytest.raises(TypeCheckError):
+            check_type(str, type[alias])
+        with pytest.raises(TypeCheckError):
+            check_type("bad", alias)
+
+    def test_none_alias_argument(self):
+        Identity = TypeAliasType("Identity", self.V, type_params=(self.V,))
+        check_type(None, Identity[None])
+        with pytest.raises(TypeCheckError):
+            check_type(1, Identity[None])
+        with pytest.raises(TypeCheckError, match="is not a subclass of NoneType"):
+            check_type(int, type[Identity[None]])
 
     def test_parametrized_bad_value(self):
         pytest.raises(TypeCheckError, check_type, ["a"], self.Boxed[int]).match(
@@ -4597,6 +4733,20 @@ class TestAnnotated:
         assert check_type(5, Annotated[alias, "positive"]) == 5
         with pytest.raises(TypeCheckError, match="is not positive"):
             check_type(-1, Annotated[alias, "positive"])
+
+
+class TestFinal:
+    def test_valid(self):
+        check_type(1, Final[int])
+        check_type("a", Final)
+
+    def test_invalid(self):
+        pytest.raises(TypeCheckError, check_type, "a", Final[int]).match(
+            r"str is not an instance of int"
+        )
+
+    def test_annotated(self):
+        pytest.raises(TypeCheckError, check_type, ["a"], Final[Annotated[list[int], 1]])
 
 
 class TestLiteralString:
