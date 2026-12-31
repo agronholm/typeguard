@@ -3133,6 +3133,45 @@ class TestIntersectingProtocol:
 
 
 class TestIOClass:
+    def test_generic_subclass(self) -> None:
+        T = TypeVar("T")
+
+        class Stream(StringIO, Generic[T]):
+            pass
+
+        check_type(Stream[int], type[TextIO])
+        with pytest.raises(TypeCheckError, match="not a binary I/O class"):
+            check_type(Stream[int], type[IO[bytes]])
+
+    @pytest.mark.parametrize("alias", [Literal[1], Union[int, str]])
+    def test_non_class_alias(self, alias: Any) -> None:
+        with pytest.raises(TypeCheckError):
+            check_type(alias, type[IO])
+
+    def test_explicit_subclass(self) -> None:
+        class Stream(TextIO):
+            pass
+
+        check_type(Stream, type[TextIO])
+        check_type(Stream, type[IO])
+
+    @pytest.mark.parametrize("mode", ["w+", "w+b"])
+    def test_spooled_subclass(self, mode: str) -> None:
+        class Stream(SpooledTemporaryFile):
+            pass
+
+        check_type(Stream, type[TextIO])
+        check_type(Stream, type[BinaryIO])
+        expected, other = (BinaryIO, TextIO) if "b" in mode else (TextIO, BinaryIO)
+        with Stream(mode=mode) as stream:
+            for rolled_over in (False, True):
+                if rolled_over:
+                    stream.rollover()
+
+                check_type(stream, expected)
+                with pytest.raises(TypeCheckError):
+                    check_type(stream, other)
+
     @pytest.mark.parametrize(
         "cls, annotation",
         [

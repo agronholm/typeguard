@@ -1124,8 +1124,6 @@ def _check_class_member(  # noqa: C901
         check_protocol(value, expected_class, (), memo)
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
-    elif (get_origin(expected_class) or expected_class) in (IO, TextIO, BinaryIO):
-        _check_io_class(value, expected_class)
     elif get_origin(expected_class) in (Union, UnionType):
         if seen:
             if ancestors and not ancestors.isdisjoint(seen):
@@ -1153,11 +1151,15 @@ def _check_class_member(  # noqa: C901
         finally:
             del errors  # avoid creating ref cycle
     else:
-        if isinstance(expected_class, generic_alias_types):
-            expected_class = get_origin(expected_class)
-
         if isinstance(value, generic_alias_types):
             value = get_origin(value)
+
+        if (get_origin(expected_class) or expected_class) in (IO, TextIO, BinaryIO):
+            _check_io_class(value, expected_class)
+            return
+
+        if isinstance(expected_class, generic_alias_types):
+            expected_class = get_origin(expected_class)
 
         if not issubclass(value, expected_class):
             raise TypeCheckError(
@@ -1166,15 +1168,15 @@ def _check_class_member(  # noqa: C901
 
 
 def _check_io_class(value: Any, expected_class: Any) -> None:
-    if isinstance(value, generic_alias_types):
-        value = get_origin(value)
+    if not isclass(value):
+        raise TypeCheckError("is not a class")
 
     origin_type = get_origin(expected_class) or expected_class
     args = get_args(expected_class)
 
-    # The I/O classes of the standard library don't inherit from the typing classes, and
-    # SpooledTemporaryFile can hold either a text or a binary file
-    if issubclass(value, origin_type) or value is SpooledTemporaryFile:
+    # Preserve explicit typing.IO subclasses. The mode of a spooled file
+    # can only be checked on the actual instance.
+    if issubclass(value, (origin_type, SpooledTemporaryFile)):
         return
 
     if origin_type is TextIO or args == (str,):
