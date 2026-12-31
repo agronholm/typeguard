@@ -1,2 +1,0 @@
-Added the ``return_callback_result`` option to ``check_type()`` to use the failure
-callback's result as a fallback. The default behavior is unchanged.

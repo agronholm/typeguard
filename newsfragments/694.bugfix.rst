@@ -1,4 +1,3 @@
-Fixed ``Iterable[<type>]`` checks not validating the items of re-iterable
-values (such as lists, dicts and ranges), unlike ``Collection[<type>]``
-and ``Sequence[<type>]``. Iterators and generators are still not consumed
-by the check.
+Added item checks for collections annotated as ``Iterable[<type>]``, such as
+lists, dictionaries and ranges. Iterators, generators and other iterables
+outside ``Collection`` are left untouched to avoid consuming shared streams.

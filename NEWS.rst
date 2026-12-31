@@ -3,8 +3,186 @@ This library adheres to
 
 .. towncrier release notes start
 
-4.7.0
-=====
+v4.8.0
+======
+
+Features
+--------
+
+- Added optional checking of concrete type arguments inherited from generic base classes. (#21)
+- Added optional type checking for generated dataclass initializers. (#161)
+- Added a new ``warn_on_unchecked_types`` configuration option (disabled by default).
+  When enabled, the instrumenter emits an ``InstrumentationWarning`` for each type check
+  it skips because the annotation refers to a name that is only available during static
+  type checking (e.g. imported inside an ``if TYPE_CHECKING:`` block). A matching
+  ``--typeguard-warn-on-unchecked-types`` pytest option was also added (#347)
+- Added the ``argname`` parameter to ``check_type()`` to name the checked value in the
+  error message, like the first argument of ``check_type()`` did before v3.0
+  (PR by @cvas22) (#438)
+- Added the ``return_callback_result`` option to ``check_type()`` to use the failure
+  callback's result as a fallback. The default behavior is unchanged. (#458)
+- Added ``TYPEGUARD_DISABLE=1`` to disable ``@typechecked`` without disabling Python
+  assertions. (PR by @tage64) (#475)
+- Added an opt-in import hook setting to execute module-level type checking blocks in named packages. (#484)
+- Improved compatibility with coverage.py by preserving source locations and
+  overload declarations when instrumenting code
+  (PR by @Kakadus) (#569)
+- Added checks for previously annotated local names bound by ``for``,
+  ``with ... as`` and their async variants, including unpacked targets (#586)
+- Added type checking of the contents of ``Collection`` and ``Reversible``
+  annotations; the item type was previously ignored (#649)
+- Added type checking of the contents of ``UserDict`` and ``MappingProxyType``
+  annotations; the key and value types were previously ignored (#650)
+- Added ``NoBool`` metadata for ``Annotated`` to reject booleans in selected
+  numeric annotations. Plain ``int``, ``float`` and ``complex`` still accept booleans.
+  (PR by @jenam977-dot) (#666)
+
+
+Bugfixes
+--------
+
+- Fixed quoted forward references inside ``Callable`` annotations raising ``NameError``
+  when an instrumented function runs during a class definition (#401)
+- Fixed nested class type annotations in methods instrumented by the import hook not
+  being resolvable at call time, causing ``NameError`` for nested classes and enums
+  (PR by @HanpuLi) (#402)
+- Fixed postponed annotations such as ``pandas.Series[float]`` raising ``TypeError``
+  when the class is generic only in type stubs. Typeguard checks the runtime
+  class without modifying it. (#426)
+- Fixed classes, functions, assignments, ``type`` aliases, ``typing.TYPE_CHECKING``
+  guards and dotted imports in module-level ``if TYPE_CHECKING:`` blocks not being
+  ignored during instrumentation
+  (PR by @eldertek) (#456)
+- Sped up method instrumentation by skipping unrelated methods and nested classes
+  while keeping ``try/finally`` blocks valid (PR by @aaronlippold).
+  Also avoided repeatedly parsing simple identifiers in string constants when
+  collecting names for instrumentation. (#468)
+- Fixed ``@typechecked`` on a pytest test function discarding pytest's assertion
+  rewriting, which reduced a failing ``assert`` to a bare ``AssertionError`` with no
+  values shown. Module level test functions are now wrapped instead of recompiled, so
+  that assertion introspection survives (#477)
+- Fixed instrumentation parsing non-code string subscripts as Python expressions.
+  Preserve string keys on named mappings and string metadata on aliases of
+  ``Annotated`` even when those strings are valid Python identifiers
+  (PR by @deepakganesh78) (#513)
+- Fixed ``@typechecked`` failing when a module has no source file but the function
+  source is available through ``linecache``, as in notebook cells
+  (PR by @M-Colley) (#521)
+- Fixed the element type of ``Deque`` (``collections.deque``), ``MutableSequence`` and
+  ``MutableSet`` annotations not being checked, unlike the already supported ``List``,
+  ``Sequence``, ``Set`` and ``FrozenSet``
+  (PR by @sneha4175) (#577)
+- Fixed ``__new__()`` methods instrumented through a ``@typechecked`` class or the
+  import hook binding their defining class name to the subclass being instantiated,
+  changing the meaning of class-name references in the method body and forward-reference
+  annotations
+  (PR by @onuracar-dev) (#578)
+- Fixed parametrized PEP 695 type aliases (like ``Boxed[int]`` for
+  ``type Boxed[T] = list[T]``) being skipped entirely during type checking
+  (PR by @Cherith1222) (#579)
+- Fixed ``Never`` and ``NoReturn`` being ignored when nested inside another type
+  annotation (#580)
+- Fixed type checking of extra values in a ``TypedDict`` when ``extra_items`` is
+  wrapped in ``ReadOnly``
+  (PR by @agammann) (#596)
+- Fixed protocol checks skipping required properties and leaking exceptions raised
+  by attribute or method lookups. Missing properties now cause a ``TypeCheckError``
+  without invoking their getters
+  (PR by @feiiiiii5) (#598)
+- Fixed parametrized ``ParamSpec`` aliases (like ``Fn[[int]]`` for
+  ``type Fn[**P] = Callable[P, int]``) raising ``TypeError`` during that check,
+  and ``Annotated`` wrappers around those aliases skipping the check
+  (PR by @Cherith1222) (#602)
+- Fixed ``check_argument_types()`` not checking any argument in a module that uses
+  ``from __future__ import annotations`` (PEP 563): the string annotations from
+  ``inspect.signature()`` were passed to the checker unresolved, which warned and skipped
+  the check
+  (PR by @feiiiiii5) (#605)
+- Fixed protocol ``ClassVar`` attributes being checked for presence without checking
+  their value types
+  (PR by @AryanRG) (#606)
+- Fixed protocol checks rejecting compatible implementations of keyword-only
+  parameters. Implementations must also keep optional parameters optional, accept
+  declared keyword names even with ``*args``, avoid collisions between positional-only
+  parameters and arbitrary keywords, and accept calls without extra mandatory
+  keyword-only arguments.
+  (PR by @peterolkhov) (#617)
+- Fixed injected instrumentation names (such as ``memo``, ``TypeCheckMemo`` and the
+  ``check_*`` functions, plus the ``globals``/``locals``/``tuple``/``dict``/``str``
+  builtins called by the generated code) colliding with user code: argument names,
+  ``except ... as`` aliases, ``match`` capture names, ``global``/``nonlocal``
+  declarations and names used only in nested scopes or string annotations are now
+  taken into account when picking names for the injected code, and typeguard's own
+  internals no longer shadow the function's globals when forward references are
+  resolved
+  (PR by @tony1233200) (#618)
+- Fixed chained assignments with an unpacking target (``x, y = z = (1, "foo")``)
+  turning the value bound to the other targets into a list
+  (PR by @abhishekcpp007) (#620)
+- Fixed tuple annotations containing an unpacked tuple or ``TypeVarTuple``
+  (:pep:`646`), like ``tuple[int, *tuple[str, ...]]``, being checked as if the unpacked
+  part was a single element
+  (PR by @cvas22) (#623)
+- Fixed ``TypedDict`` items whose ``Required``, ``NotRequired`` or ``ReadOnly``
+  qualifier is wrapped in ``Annotated`` (like ``Annotated[NotRequired[int], ...]``)
+  skipping type checking of their values, and being treated as required keys when
+  given as string annotations
+  (PR by @cvas22) (#625)
+- Fixed the values of extra items in a ``TypedDict`` not being type checked when its
+  ``extra_items`` type is given as a string (:pep:`728`)
+  (PR by @cvas22) (#636)
+- Fixed ``@suppress_type_checks`` on coroutines, generators and asynchronous generators.
+  Suppression now follows the current context instead of affecting all threads and tasks.
+  New asyncio tasks normally inherit their creator's state. Suspending a decorated
+  generator restores the caller's state.
+  (PR by @feiiiiii5) (#640)
+- Fixed instrumented unpacking assignments pairing the remaining targets with the
+  wrong values when the assignment has a nested unpacking target (e.g.
+  ``((a, b), c) = ...``), which made a valid assignment raise a false
+  ``TypeCheckError`` (or report a failure for the wrong variable)
+
+  Fixed unpacking assignments with a list target (e.g. ``[x, y] = ...``) not being
+  instrumented at all, unlike the equivalent tuple target, causing the assigned
+  values to skip type checking entirely (#644)
+- Fixed ``type[None]`` crashing with ``TypeError`` instead of checking the value against
+  ``NoneType`` (#647)
+- Fixed checks of ``type[Annotated[...]]`` by unwrapping annotations and aliases,
+  including cyclic aliases (#648)
+- Fixed generator functions with a quoted return annotation (like
+  ``-> "Iterator[int]"``) raising ``TypeCheckError`` on exhaustion and not having
+  their yielded values checked, as the quoted annotation was not recognized as a
+  generator annotation
+  (PR by @Yasser-Ameur) (#651)
+- Fixed the import hook reading and writing the bytecode of modules imported by an
+  instrumented module from the typeguard-specific bytecode cache, which could make a
+  later run silently skip the type checks of those modules, or load stale instrumented
+  code for modules that were not meant to be instrumented
+  (PR by @marco8154) (#663)
+- Fixed parameterized ``Counter`` annotations accepting non-integer count values,
+  including when the key type is ``Any``
+  (PR by @Gambit-Checkmate) (#670)
+- Fixed ``NamedTuple`` subclasses skipping inherited field type checks while
+  preserving derived annotation overrides and nominal type checks
+  (PR by @Gambit-Checkmate) (#671)
+- Fixed ``IO``, ``IO[str]``, ``IO[bytes]``, ``TextIO`` and ``BinaryIO`` annotations
+  rejecting the file objects returned by ``tempfile.NamedTemporaryFile``,
+  ``tempfile.SpooledTemporaryFile`` and (on Windows) ``tempfile.TemporaryFile``
+  (PR by @N1d1as) (#677)
+- Fixed ``Annotated[Any, ...]`` crashing with ``TypeError`` and forward references
+  wrapped in ``Annotated`` or ``TypeAliasType`` silently skipping type checking (#678)
+- Fixed ``type[...]`` with a ``NewType`` argument raising ``TypeError`` instead of checking the class against the supertype. (#679)
+
+
+Improved Documentation
+----------------------
+
+- Clarified how to check every item in a collection and how direct ``check_type()``
+  calls differ from instrumented functions. The default remains ``FIRST_ITEM``. (#516)
+- Documented how to check structured NumPy arrays with a custom checker. (#517)
+
+
+v4.7.0
+======
 
 - Added type checking of the contents of ``ChainMap``, ``defaultdict`` and
   ``OrderedDict`` annotations; the key and value types were previously ignored, and a
@@ -61,8 +239,8 @@ This library adheres to
   values, caused by comparing the default to ``Parameter.empty`` with ``==`` instead
   of ``is`` (#608; PR by @feiiiiii5)
 
-4.6.1
-=====
+v4.6.1
+======
 
 - Fixed documentation builds failing on references to removed typing APIs and older
   typing object kinds by adding a legacy Python documentation inventory
@@ -72,8 +250,8 @@ This library adheres to
   unwrapped, which caused the item's value type to skip type checking entirely
   (#571; PR by @jaideeppyne)
 
-4.6.0
-=====
+v4.6.0
+======
 
 - Added support for type checking against the PEP 661 ``sentinel`` type (built-in on
   Python 3.15 and available on ``typing_extensions`` for earlier Pythons)
@@ -104,22 +282,22 @@ This library adheres to
   (#565; PR by @chuenchen309)
 - Dropped support for Python 3.9
 
-4.5.2
-=====
+v4.5.2
+======
 
 - Fixed ``IndexError`` raised from ``check_signature_compatible`` when the subject
   method has no positional parameters
   (#550; PR by @HackedRico)
 
-4.5.1
-=====
+v4.5.1
+======
 
 - Fixed iterable unpacking incorrectly calculating the cut-off offset of the item list
   when assigning remaining values to the star variable
   (#546)
 
-4.5.0
-=====
+v4.5.0
+======
 
 - Restored the ``check_argument_types()`` and ``check_return_type()`` functions that
   were dropped in v3.0.0, for users who want more fine-grained control over run-time
@@ -141,8 +319,8 @@ This library adheres to
   falsely raising ``TypeCheckedError``
   (#535)
 
-4.4.4
-=====
+v4.4.4
+======
 
 - Fixed ``IndexError`` when using ``@typechecked`` on more than one function with the
   same name under certain circumstances
@@ -151,8 +329,8 @@ This library adheres to
   generic class
   (#526)
 
-4.4.3
-=====
+v4.4.3
+======
 
 - Fixed ``@typechecked`` unable to find the target function or method if it or the
   containing class had PEP 695 type parameters on them
@@ -161,8 +339,8 @@ This library adheres to
   (#522)
 - Fixed ``__type_params__`` getting lost when a function is instrumented
 
-4.4.2
-=====
+v4.4.2
+======
 
 - Fixed ``TypeCheckError`` in unpacking assignment involving properties of a parameter
   of the function (#506;
@@ -175,8 +353,8 @@ This library adheres to
   and a matching attribute in the subject is a built-in function
   (#504)
 
-4.4.1
-=====
+v4.4.1
+======
 
 - Dropped Python 3.8 support
 - Changed the signature of ``typeguard_ignore()`` to be compatible with
@@ -195,16 +373,16 @@ This library adheres to
   ``NotRequired`` is a forward reference
   (#454)
 
-4.4.0
-=====
+v4.4.0
+======
 
 - Added proper checking for method signatures in protocol checks
   (#465)
 - Fixed basic support for intersection protocols
   (#490; PR by @antonagestam)
 
-4.3.0
-=====
+v4.3.0
+======
 
 - Added support for checking against static protocols
 - Fixed some compatibility problems when running on Python 3.13
@@ -214,16 +392,16 @@ This library adheres to
 - Fixed pytest plugin crashing on pytest version older than v7.0.0 (even if it's just
   present) (#343)
 
-4.2.1
-=====
+v4.2.1
+======
 
 - Fixed missing ``typing_extensions`` dependency for Python 3.12
   (#444)
 - Fixed deprecation warning in the test suite on Python 3.13
   (#444)
 
-4.2.0
-=====
+v4.2.0
+======
 
 - Added support for specifying options for the pytest plugin via pytest config files
   (#440)
@@ -240,8 +418,8 @@ This library adheres to
 - Fixed mapping checks against Django's ``MultiValueDict``
   (#419)
 
-4.1.5
-=====
+v4.1.5
+======
 
 - Fixed ``Callable`` erroneously rejecting a callable that has the requested amount of
   positional arguments but they have defaults
@@ -250,8 +428,8 @@ This library adheres to
   removed from them by the AST transformer
   (#399)
 
-4.1.4
-=====
+v4.1.4
+======
 
 - Fixed ``AttributeError`` where the transformer removed elements from a PEP 604 union
   (#384)
@@ -268,8 +446,8 @@ This library adheres to
   where this method is already invoked before the class has finished initializing
   (#398)
 
-4.1.3
-=====
+v4.1.3
+======
 
 - Dropped Python 3.7 support
 - Fixed ``@typechecked`` optimization causing compilation of instrumented code to fail
@@ -279,20 +457,20 @@ This library adheres to
 - Fixed placement of injected typeguard imports with respect to ``__future__`` imports
   and module docstrings (#385)
 
-4.1.2
-=====
+v4.1.2
+======
 
 - Fixed ``Any`` being removed from a subscript that still contains other elements
   (#373)
 
-4.1.1
-=====
+v4.1.1
+======
 
 - Fixed ``suppress_type_checks()`` causing annotated variable assignments to always
   assign ``None`` (#380)
 
-4.1.0
-=====
+v4.1.0
+======
 
 - Added support for passing a tuple as ``expected_type`` to ``check_type()``, making it
   more of a drop-in replacement for ``isinstance()``
@@ -301,8 +479,8 @@ This library adheres to
   contents, thus typically causing ``NameError`` to be raised when run
   (#372)
 
-4.0.1
-=====
+v4.0.1
+======
 
 - Fixed handling of ``typing_extensions.Literal`` on Python 3.8 and 3.9 when
   ``typing_extensions>=4.6.0`` is installed
@@ -317,13 +495,13 @@ This library adheres to
 - Fixed ``frozenset`` not being checked
   (#367)
 
-4.0.0
-=====
+v4.0.0
+======
 
 - No changes
 
-4.0.0rc6
-========
+v4.0.0rc6
+=========
 
 - Fixed ``@typechecked`` optimization causing compilation of instrumented code to fail
   when an ``if`` block was left empty by the AST transformer
@@ -331,8 +509,8 @@ This library adheres to
 - Fixed the AST transformer trying to parse the second argument of ``typing.Annotated``
   as a forward reference (#353)
 
-4.0.0rc5
-========
+v4.0.0rc5
+=========
 
 - Added ``InstrumentationWarning`` to the public API
 - Changed ``@typechecked`` to skip instrumentation in optimized mode, as in typeguard
@@ -345,8 +523,8 @@ This library adheres to
   forward reference
 - Fixed instrumentation using the wrong "self" type in the ``__new__()`` method
 
-4.0.0rc4
-========
+v4.0.0rc4
+=========
 
 - Fixed imports guarded by ``if TYPE_CHECKING:`` when used with subscripts
   (``SomeType[...]``) being replaced with ``Any[...]`` instead of just ``Any``
@@ -361,14 +539,14 @@ This library adheres to
   ``def foo(x: type, type: str): ...``)
 - Don't check against unions where one of the elements is ``Any``
 
-4.0.0rc3
-========
+v4.0.0rc3
+=========
 
 - Fixed ``typing.Literal`` subscript contents being evaluated as forward references
 - Fixed resolution of forward references in type aliases
 
-4.0.0rc2
-========
+v4.0.0rc2
+=========
 
 - The ``.pyc`` files now use a version-based optimization suffix in the file names so as
   not to cause the interpreter to load potentially faulty/incompatible cached bytecode
@@ -378,8 +556,8 @@ This library adheres to
 - Fixed compilation error when a type annotation contains a type guarded by
   ``if TYPE_CHECKING:``
 
-4.0.0rc1
-========
+v4.0.0rc1
+=========
 
 - **BACKWARD INCOMPATIBLE** ``check_type()`` no longer uses the global configuration.
   It now uses the default configuration values, unless overridden with an explicit
@@ -403,8 +581,8 @@ This library adheres to
 - Fixed checking non-dictionary objects against a ``TypedDict`` annotation
   (PR by Tolker-KU)
 
-3.0.2
-=====
+v3.0.2
+======
 
 - Improved warnings by ensuring that they target user code and not Typeguard internal
   code
@@ -415,8 +593,8 @@ This library adheres to
   the target tuple
 - Fixed variable multi-assignment (``a = b = c = ...``) being type checked incorrectly
 
-3.0.1
-=====
+v3.0.1
+======
 
 - Improved the documentation
 - Fixed assignment unpacking (``a, b = ...``) being checked incorrectly
@@ -424,8 +602,8 @@ This library adheres to
   ``@contextmanager`` when applied to a class
 - Fixed ``py.typed`` missing from the wheel when not building from a git checkout
 
-3.0.0
-=====
+v3.0.0
+======
 
 - **BACKWARD INCOMPATIBLE** Dropped the ``argname``, ``memo``, ``globals`` and
   ``locals`` arguments from ``check_type()``
@@ -475,29 +653,29 @@ This library adheres to
   and ``**kwargs``)
 - Fixed checks against ``unittest.Mock`` and derivatives being done in the wrong place
 
-2.13.3
-======
+v2.13.3
+=======
 
 - Fixed ``TypeError`` when using typeguard within ``exec()`` (where ``__module__`` is ``None``)
   (PR by Andy Jones)
 - Fixed ``TypedDict`` causing ``TypeError: TypedDict does not support instance and class checks``
   on Python 3.8 with standard library (not ``typing_extensions``) typed dicts
 
-2.13.2
-======
+v2.13.2
+=======
 
 - Fixed ``typing_extensions`` being imported unconditionally on Python < 3.9
   (bug introduced in 2.13.1)
 
-2.13.1
-======
+v2.13.1
+=======
 
 - Fixed ``@typechecked`` replacing abstract properties with regular properties
 - Fixed any generic type subclassing ``Dict`` being mistakenly checked as ``TypedDict`` on
   Python 3.10
 
-2.13.0
-======
+v2.13.0
+=======
 
 - Added support for returning ``NotImplemented`` from binary magic methods (``__eq__()`` et al)
 - Added support for checking union types (e.g. ``Type[Union[X, Y]]``)
@@ -509,24 +687,24 @@ This library adheres to
 - Fixed broken ``TypeVar`` checks – variance is now (correctly) disregarded, and only bound types
   and constraints are checked against (but type variable resolution is not done)
 
-2.12.1
-======
+v2.12.1
+=======
 
 - Fixed ``AttributeError`` when ``__code__`` is missing from the checked callable (PR by epenet)
 
-2.12.0
-======
+v2.12.0
+=======
 
 - Added ``@typeguard_ignore`` decorator to exclude specific functions and classes from
   runtime type checking (PR by Claudio Jolowicz)
 
-2.11.1
-======
+v2.11.1
+=======
 
 - Fixed compatibility with Python 3.10
 
-2.11.0
-======
+v2.11.0
+=======
 
 - Added support for type checking class properties (PR by Ethan Pronovost)
 - Fixed static type checking of ``@typechecked`` decorators (PR by Kenny Stauffer)
@@ -534,8 +712,8 @@ This library adheres to
 - Allowed ``memoryview`` objects to pass as ``bytes`` (like MyPy does)
 - Shortened tracebacks (PR by prescod)
 
-2.10.0
-======
+v2.10.0
+=======
 
 - Added support for Python 3.9 (PR by Csergő Bálint)
 - Added support for nested ``Literal``
@@ -547,13 +725,13 @@ This library adheres to
 - Install the pytest plugin earlier in the test run to support more use cases
   (PR by Wouter Bolsterlee)
 
-2.9.1
-=====
+v2.9.1
+======
 
 - Fixed ``ImportError`` on Python < 3.8 when ``typing_extensions`` was not installed
 
-2.9.0
-=====
+v2.9.0
+======
 
 - Upped the minimum Python version from 3.5.2 to 3.5.3
 - Added support for ``typing.NoReturn``
@@ -565,8 +743,8 @@ This library adheres to
 - Fixed forward references in ``TypedDict`` not being resolved
 - Fixed checking against recursive types
 
-2.8.0
-=====
+v2.8.0
+======
 
 - Added support for the ``Mock`` and ``MagicMock`` types (PR by prescod)
 - Added support for ``typing_extensions.Literal`` (PR by Ryan Rowe)
@@ -574,16 +752,16 @@ This library adheres to
 - Fixed checking against bound type variables with ``check_type()`` without a call memo
 - Fixed error message when checking against a ``Union`` containing a ``Literal``
 
-2.7.1
-=====
+v2.7.1
+======
 
 - Fixed ``@typechecked`` returning ``None`` when called with ``always=True`` and Python runs in
   optimized mode
 - Fixed performance regression introduced in v2.7.0 (the ``getattr_static()`` call was causing a 3x
   slowdown)
 
-2.7.0
-=====
+v2.7.0
+======
 
 - Added support for ``typing.Protocol`` subclasses
 - Added support for ``typing.AbstractSet``
@@ -591,8 +769,8 @@ This library adheres to
 - Fixed no error reported on unknown keys with ``TypedDict``
 - Removed support of default values in ``TypedDict``, as they are not supported in the spec
 
-2.6.1
-=====
+v2.6.1
+======
 
 - Fixed import errors when using the import hook and trying to import a module that has both a
   module docstring and ``__future__`` imports in it
@@ -611,23 +789,23 @@ This library adheres to
 - Fixed inadvertent ``TypeError`` when checking against a type variable that has constraints or
   a bound type expressed as a forward reference
 
-2.6.0
-=====
+v2.6.0
+======
 
 - Added a :pep:`302` import hook for annotating functions and classes with ``@typechecked``
 - Added a pytest plugin that activates the import hook
 - Added support for ``typing.TypedDict``
 - Deprecated ``TypeChecker`` (will be removed in v3.0)
 
-2.5.1
-=====
+v2.5.1
+======
 
 - Fixed incompatibility between annotated ``Iterable``, ``Iterator``, ``AsyncIterable`` or
   ``AsyncIterator`` return types and generator/async generator functions
 - Fixed ``TypeError`` being wrapped inside another TypeError (PR by russok)
 
-2.5.0
-=====
+v2.5.0
+======
 
 - Added yield type checking via ``TypeChecker`` for regular generators
 - Added yield, send and return type checking via ``@typechecked`` for regular and async generators
@@ -642,38 +820,38 @@ This library adheres to
 
 .. _python/typing#552: https://github.com/python/typing/issues/552
 
-2.4.1
-=====
+v2.4.1
+======
 
 - Fixed broken packaging configuration
 
-2.4.0
-=====
+v2.4.0
+======
 
 - Added :pep:`561` support
 - Added support for empty tuples (``Tuple[()]``)
 - Added support for ``typing.Literal``
 - Make getting the caller frame faster (PR by Nick Sweeting)
 
-2.3.1
-=====
+v2.3.1
+======
 
 - Fixed thread safety issue with the type hints cache (PR by Kelsey Francis)
 
-2.3.0
-=====
+v2.3.0
+======
 
 - Added support for ``typing.IO`` and derivatives
 - Fixed return type checking for coroutine functions
 - Dropped support for Python 3.4
 
-2.2.2
-=====
+v2.2.2
+======
 
 - Fixed false positive when checking a callable against the plain ``typing.Callable`` on Python 3.7
 
-2.2.1
-=====
+v2.2.1
+======
 
 - Argument type annotations are no longer unioned with the types of their default values, except in
   the case of ``None`` as the default value (although PEP 484 still recommends against this)
@@ -685,26 +863,26 @@ This library adheres to
 - Fixed ``AttributeError`` when running with the pydev debugger extension installed
 - Fixed getting type names on ``typing.*`` on Python 3.7 (fix by Dale Jung)
 
-2.2.0
-=====
+v2.2.0
+======
 
 - Fixed compatibility with Python 3.7
 - Removed support for Python 3.3
 - Added support for ``typing.NewType`` (contributed by reinhrst)
 
-2.1.4
-=====
+v2.1.4
+======
 
 - Removed support for backports.typing, as it has been removed from PyPI
 - Fixed checking of the numeric tower (complex -> float -> int) according to PEP 484
 
-2.1.3
-=====
+v2.1.3
+======
 
 - Fixed type checks against generic classes
 
-2.1.2
-=====
+v2.1.2
+======
 
 - Fixed leak of function objects (should've used a ``WeakValueDictionary`` instead of
   ``WeakKeyDictionary``)
@@ -712,56 +890,56 @@ This library adheres to
 - Fixed parametrized ``Type`` not working with type variables
 - Fixed type checks against variable positional and keyword arguments
 
-2.1.1
-=====
+v2.1.1
+======
 
 - Fixed formatting of README.rst so it renders properly on PyPI
 
-2.1.0
-=====
+v2.1.0
+======
 
 - Added support for ``typings.Type`` (available in Python 3.5.2+)
 - Added a third, ``sys.setprofile()`` based type checking approach (``typeguard.TypeChecker``)
 - Changed certain type error messages to display "function" instead of the function's qualified
   name
 
-2.0.2
-=====
+v2.0.2
+======
 
 - More Python 3.6 compatibility fixes (along with a broader test suite)
 
-2.0.1
-=====
+v2.0.1
+======
 
 - Fixed additional Python 3.6 compatibility issues
 
-2.0.0
-=====
+v2.0.0
+======
 
 - **BACKWARD INCOMPATIBLE** Dropped Python 3.2 support
 - Fixed incompatibility with Python 3.6
 - Use ``inspect.signature()`` in place of ``inspect.getfullargspec``
 - Added support for ``typing.NamedTuple``
 
-1.2.3
-=====
+v1.2.3
+======
 
 - Fixed ``@typechecked`` skipping the check of return value type when the type annotation was
   ``None``
 
-1.2.2
-=====
+v1.2.2
+======
 
 - Fixed checking of homogeneous Tuple declarations (``Tuple[bool, ...]``)
 
-1.2.1
-=====
+v1.2.1
+======
 
 - Use ``backports.typing`` when possible to get new features on older Pythons
 - Fixed incompatibility with Python 3.5.2
 
-1.2.0
-=====
+v1.2.0
+======
 
 - Fixed argument counting when a class is checked against a Callable specification
 - Fixed argument counting when a functools.partial object is checked against a Callable
@@ -769,39 +947,39 @@ This library adheres to
 - Added checks against mandatory keyword-only arguments when checking against a Callable
   specification
 
-1.1.3
-=====
+v1.1.3
+======
 
 - Gracefully exit if ``check_type_arguments`` can't find a reference to the current function
 
-1.1.2
-=====
+v1.1.2
+======
 
 - Fixed TypeError when checking a builtin function against a parametrized Callable
 
-1.1.1
-=====
+v1.1.1
+======
 
 - Fixed improper argument counting with bound methods when typechecking callables
 
-1.1.0
-=====
+v1.1.0
+======
 
 - Eliminated the need to pass a reference to the currently executing function to
   ``check_argument_types()``
 
-1.0.2
-=====
+v1.0.2
+======
 
 - Fixed types of default argument values not being considered as valid for the argument
 
-1.0.1
-=====
+v1.0.1
+======
 
 - Fixed type hints retrieval being done for the wrong callable in cases where the callable was
   wrapped with one or more decorators
 
-1.0.0
-=====
+v1.0.0
+======
 
 - Initial release

@@ -40,12 +40,14 @@ if sys.version_info >= (3, 14):
         return forwardref.evaluate(
             globals=memo.globals, locals=memo.locals, type_params=()
         )
+
 elif sys.version_info >= (3, 13):
 
     def evaluate_forwardref(forwardref: ForwardRef, memo: TypeCheckMemo) -> Any:
         return forwardref._evaluate(
             memo.globals, memo.locals, type_params=(), recursive_guard=frozenset()
         )
+
 else:
 
     def evaluate_forwardref(forwardref: ForwardRef, memo: TypeCheckMemo) -> Any:

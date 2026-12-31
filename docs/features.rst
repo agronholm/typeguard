@@ -187,6 +187,10 @@ The following types from the standard library have specialized support:
      - Keys and values are typechecked
    * - :class:`typing.IO`
      - Specialized instance checks are performed
+   * - | :class:`typing.Iterable`
+       | :class:`collections.abc.Iterable`
+     - Items are checked for collections according to the collection check strategy.
+       Iterators and other streams are left untouched.
    * - | :class:`list`
        | :class:`typing.List`
      - Contents are typechecked
@@ -200,7 +204,8 @@ The following types from the standard library have specialized support:
        | :class:`collections.abc.MutableMapping`
      - Keys and values are typechecked
    * - :class:`typing.NamedTuple`
-     - Field values are typechecked
+     - Field values are checked using the type arguments of the named tuple
+       or its specialized bases.
    * - | :class:`typing.Never`
        | :class:`typing.NoReturn`
      - No value is compatible with either annotation, including when nested inside
@@ -230,7 +235,13 @@ The following types from the standard library have specialized support:
        | :data:`typing.TypeIs`
      - Checked as :class:`bool`
    * - :class:`typing.TypedDict`
-     - Contents are typechecked; On Python 3.8 and earlier, ``total`` from superclasses
+     - Field types include type arguments supplied on the class or its bases.
+       On Python 3.11, ``typing.TypedDict`` can discard the bases of an indirect
+       subclass. Typeguard can recover simple base names when the class source
+       and the original names are available. Use ``typing_extensions.TypedDict``
+       on that version to retain the bases even without source code.
+
+       On Python 3.8 and earlier, ``total`` from superclasses
        is not respected (see `#101`_ for more information); On Python 3.9.0, false
        positives can happen when constructing :class:`typing.TypedDict` classes using
        old-style syntax (see `issue 42059`_)

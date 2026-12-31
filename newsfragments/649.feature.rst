@@ -1,2 +1,0 @@
-Added type checking of the contents of ``Collection`` and ``Reversible``
-annotations; the item type was previously ignored

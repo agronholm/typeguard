@@ -45,15 +45,27 @@ pytest11 = {typeguard = "typeguard._pytest_plugin"}
 [dependency-groups]
 test = [
     "coverage[toml] >= 7",
+    "packaging >= 21.3",
     "pytest >= 7",
     'mypy >= 1.2.0; python_implementation != "PyPy"',
 ]
+# Separate groups keep test tooling out of package metadata.
+check = [
+    "pytest-checkdocs >= 2.14",
+    'pytest-ruff >= 0.6; sys_platform != "cygwin"',
+    "ruff == 0.16.10",
+]
+cover = ["pytest-cov >= 5"]
+enabler = ["pytest-enabler >= 3.4"]
+type = ['pytest-mypy >= 1.1; platform_python_implementation != "PyPy"']
 doc = [
     "packaging",
     "rst.linker >= 1.9",
     "Sphinx >= 7",
     "sphinx-autodoc-typehints >= 1.2.0",
-    "sphinx-rtd-theme >= 1.3.0",
+    "furo",
+    "jaraco.packaging >= 9.3",
+    "sphinx-lint",
 ]
 
 [tool.setuptools.package-data]
@@ -62,3 +74,7 @@ typeguard = ["py.typed"]
 [tool.setuptools_scm]
 version_scheme = "post-release"
 local_scheme = "dirty-tag"
+
+[tool.pytest-enabler.mypy]
+# Keep the plugin's exit status check in addition to per-file results.
+addopts = "--mypy --mypy-report-style mypy"

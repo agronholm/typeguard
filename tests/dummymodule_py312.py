@@ -10,6 +10,9 @@ type Indirect = Annotated[Link, "meta"]
 type Link = Indirect
 type Foo = list[int]
 type Boxed[T] = list[T]
+type Recursive[T] = list[Recursive[T]]
+type Identity[T] = T
+type Growing[T] = Growing[list[T]]
 
 
 @typechecked
