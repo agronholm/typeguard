@@ -88,7 +88,7 @@ def pytest_addoption(parser: Parser) -> None:
     add_ini_option("string")
 
 
-def pytest_configure(config: Config) -> None:
+def pytest_configure(config: Config) -> None:  # noqa: C901
     def getoption(name: str) -> Any:
         return config.getoption(name.replace("-", "_")) or config.getini(name)
 

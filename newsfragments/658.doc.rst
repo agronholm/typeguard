@@ -1,0 +1,1 @@
+Switched the documentation to Furo and derived the project metadata from the package.

@@ -1,0 +1,1 @@
+Added a helper to compare two type annotations without constructing a value.

@@ -1,0 +1,1 @@
+Consolidated testing, lint, README validation, type checks and coverage in tox and pytest.

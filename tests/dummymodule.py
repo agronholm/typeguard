@@ -529,8 +529,9 @@ def for_loop_binding(values: list) -> list:
 async def async_for_loop_binding(values) -> list:
     value: int
     seen = []
+    # The annotated async loop target is the subject of this regression test.
     async for value in values:
-        seen.append(value)
+        seen.append(value)  # noqa: PERF401
 
     return seen
 

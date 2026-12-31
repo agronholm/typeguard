@@ -1,3 +1,0 @@
-Fixed protocol ``ClassVar`` attributes being checked for presence without checking
-their value types
-(PR by @AryanRG)

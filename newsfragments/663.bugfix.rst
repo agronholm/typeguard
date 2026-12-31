@@ -1,5 +1,0 @@
-Fixed the import hook reading and writing the bytecode of modules imported by an
-instrumented module from the typeguard-specific bytecode cache, which could make a
-later run silently skip the type checks of those modules, or load stale instrumented
-code for modules that were not meant to be instrumented
-(PR by @marco8154)
