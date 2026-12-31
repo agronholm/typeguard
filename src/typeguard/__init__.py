@@ -1,12 +1,15 @@
 import os
 from typing import Any
 
+from ._checkers import CheckSignature as CheckSignature
 from ._checkers import NoBool as NoBool
 from ._checkers import TypeCheckerCallable as TypeCheckerCallable
 from ._checkers import TypeCheckLookupCallback as TypeCheckLookupCallback
 from ._checkers import check_type_internal as check_type_internal
 from ._checkers import checker_lookup_functions as checker_lookup_functions
 from ._checkers import load_plugins as load_plugins
+from ._compat import functions_compatible as functions_compatible
+from ._compat import is_type_compatible as is_type_compatible
 from ._config import CollectionCheckStrategy as CollectionCheckStrategy
 from ._config import ForwardRefPolicy as ForwardRefPolicy
 from ._config import TypeCheckConfiguration as TypeCheckConfiguration
@@ -25,6 +28,7 @@ from ._importhook import ImportHookManager as ImportHookManager
 from ._importhook import TypeguardFinder as TypeguardFinder
 from ._importhook import install_import_hook as install_import_hook
 from ._memo import TypeCheckMemo as TypeCheckMemo
+from ._mock import check_mock_specs as check_mock_specs
 from ._suppression import suppress_type_checks as suppress_type_checks
 from ._utils import Unset as Unset
 

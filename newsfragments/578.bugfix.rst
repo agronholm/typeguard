@@ -1,5 +1,0 @@
-Fixed ``__new__()`` methods instrumented through a ``@typechecked`` class or the
-import hook binding their defining class name to the subclass being instantiated,
-changing the meaning of class-name references in the method body and forward-reference
-annotations
-(PR by @onuracar-dev)

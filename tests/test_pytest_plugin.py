@@ -6,6 +6,13 @@ from pytest import MonkeyPatch, Pytester
 from typeguard import CollectionCheckStrategy, ForwardRefPolicy, TypeCheckConfiguration
 
 
+@pytest.fixture(autouse=True)
+def isolate_nested_pytest(monkeypatch: MonkeyPatch) -> None:
+    # Only the outer run should collect lint and coverage. Inner pytester
+    # sessions configure the plugin and assert exact test counts.
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+
+
 @pytest.fixture
 def config(monkeypatch: MonkeyPatch) -> TypeCheckConfiguration:
     config = TypeCheckConfiguration()
@@ -21,6 +28,7 @@ def test_config_options(pytester: Pytester, config: TypeCheckConfiguration) -> N
         mypackage
         otherpackage"""
         typeguard-debug-instrumentation = true
+        typeguard-check-generic-bases = true
         typeguard-typecheck-fail-callback = "mypackage:failcallback"
         typeguard-forward-ref-policy = "ERROR"
         typeguard-collection-check-strategy = "ALL_ITEMS"
@@ -43,6 +51,7 @@ def test_config_options(pytester: Pytester, config: TypeCheckConfiguration) -> N
     assert pytestconfig.getini("typeguard-packages") == ["mypackage", "otherpackage"]
     assert config.typecheck_fail_callback.__name__ == "failcallback"
     assert config.debug_instrumentation is True
+    assert config.check_generic_bases is True
     assert config.forward_ref_policy is ForwardRefPolicy.ERROR
     assert config.collection_check_strategy is CollectionCheckStrategy.ALL_ITEMS
 
@@ -67,12 +76,14 @@ def test_commandline_options(
         "--typeguard-packages=mypackage,otherpackage",
         "--typeguard-typecheck-fail-callback=mypackage:failcallback",
         "--typeguard-debug-instrumentation",
+        "--typeguard-check-generic-bases",
         "--typeguard-forward-ref-policy=ERROR",
         "--typeguard-collection-check-strategy=ALL_ITEMS",
     )
     assert pytestconfig.getoption("typeguard_packages") == "mypackage,otherpackage"
     assert config.typecheck_fail_callback.__name__ == "failcallback"
     assert config.debug_instrumentation is True
+    assert config.check_generic_bases is True
     assert config.forward_ref_policy is ForwardRefPolicy.ERROR
     assert config.collection_check_strategy is CollectionCheckStrategy.ALL_ITEMS
 

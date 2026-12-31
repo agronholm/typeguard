@@ -1,3 +1,0 @@
-Fixed chained assignments with an unpacking target (``x, y = z = (1, "foo")``)
-turning the value bound to the other targets into a list
-(PR by @abhishekcpp007)
