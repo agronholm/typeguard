@@ -4488,9 +4488,41 @@ def test_return_checked_value():
 def test_imported_str_forward_ref():
     value = {"foo": 1}
     memo = TypeCheckMemo(globals(), locals())
-    pattern = r"Skipping type check against 'Dict\[str, int\]'"
+    pattern = r"Skipping type check against 'MissingForwardType'"
     with pytest.warns(TypeHintWarning, match=pattern):
-        check_type_internal(value, "Dict[str, int]", memo)
+        check_type_internal(value, "MissingForwardType", memo)
+
+
+class RecursiveTree(TypedDict):
+    name: str
+    children: list["RecursiveTree"]
+
+
+class RecursiveNode(NamedTuple):
+    children: tuple["RecursiveNode", ...]
+
+
+def test_nested_string_forward_references() -> None:
+    check_type(
+        {"name": "root", "children": [{"name": "leaf", "children": []}]}, RecursiveTree
+    )
+    with pytest.raises(TypeCheckError, match="is not an instance of str"):
+        check_type(
+            {"name": "root", "children": [{"name": 1, "children": []}]}, RecursiveTree
+        )
+
+    check_type(RecursiveNode((RecursiveNode(()),)), RecursiveNode)
+    with pytest.raises(TypeCheckError, match="is not a named tuple"):
+        check_type(RecursiveNode(("bad",)), RecursiveNode)  # type: ignore[arg-type]
+
+    check_type(["RecursiveTree"], list[Literal["RecursiveTree"]])
+
+    import tests.dummymodule
+
+    external = tests.dummymodule.TypedDictWithNestedForwardRef
+    check_type({"items": [tests.dummymodule.ModuleLocalClass()]}, external)
+    with pytest.raises(TypeCheckError, match="ModuleLocalClass"):
+        check_type({"items": [1]}, external)
 
 
 def test_check_against_tuple_success():

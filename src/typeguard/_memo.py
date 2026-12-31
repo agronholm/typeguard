@@ -76,7 +76,7 @@ class TypeCheckMemo:
          Contains the configuration for a particular set of type checking operations.
     """
 
-    __slots__ = "config", "globals", "locals", "self_type"
+    __slots__ = "_defining_module", "config", "globals", "locals", "self_type"
 
     def __init__(
         self,
@@ -87,6 +87,7 @@ class TypeCheckMemo:
         config: TypeCheckConfiguration = global_config,
     ):
         self.globals = globals
+        self._defining_module: str | None = None
         # Instrumentation injects imports (such as TypeCheckMemo itself and the
         # check functions) into instrumented functions, so those names end up
         # in the locals snapshot. They must not shadow the function's own

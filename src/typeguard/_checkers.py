@@ -1651,6 +1651,16 @@ def check_paramspec(
 UNRESOLVED_FORWARDREF = object()
 
 
+def _evaluate_string_forwardref(annotation: str, memo: TypeCheckMemo) -> Any:
+    module = memo._defining_module
+    if module is not None and module in sys.modules:
+        try:
+            return evaluate_forwardref(ForwardRef(annotation, module=module), memo)
+        except NameError:
+            pass
+    return evaluate_forwardref(ForwardRef(annotation), memo)
+
+
 def resolve_forwardref(
     annotation: ForwardRef,
     memo: TypeCheckMemo,
@@ -1935,6 +1945,25 @@ def check_type_internal(  # noqa: C901
             extras = ()
             continue
 
+        # Builtin generic types such as list["Tree"] keep quoted arguments as strings.
+        if type(origin_type) is str:
+            try:
+                ref: ForwardRef | None = ForwardRef(origin_type)
+            except (SyntaxError, ValueError):
+                ref = None
+            if ref is not None:
+                if seen is not None and ref in seen:
+                    return
+                try:
+                    annotation = _evaluate_string_forwardref(origin_type, memo)
+                except NameError:
+                    pass  # Preserve the warning below for unresolved references.
+                else:
+                    if seen is None:
+                        seen = set()
+                    seen.add(ref)
+                    continue
+
         break
 
     if origin_type is Any or origin_type is SubclassableAny:
@@ -2045,6 +2074,24 @@ else:
     type_alias_types = (typing_extensions.TypeAliasType,)
 
 
+def _checker_with_defining_module(checker: TypeCheckerCallable) -> TypeCheckerCallable:
+    def wrapped(
+        value: Any, origin_type: Any, args: tuple[Any, ...], memo: TypeCheckMemo
+    ) -> None:
+        previous = memo._defining_module
+        module = getattr(origin_type, "__module__", None)
+        if previous is module:
+            checker(value, origin_type, args, memo)
+            return
+        memo._defining_module = module if isinstance(module, str) else None
+        try:
+            checker(value, origin_type, args, memo)
+        finally:
+            memo._defining_module = previous
+
+    return wrapped
+
+
 def builtin_checker_lookup(  # noqa: C901
     origin_type: Any, args: tuple[Any, ...], extras: tuple[Any, ...]
 ) -> TypeCheckerCallable | None:
@@ -2068,13 +2115,13 @@ def builtin_checker_lookup(  # noqa: C901
     if checker is not None:
         return checker
     elif is_typeddict(origin_type):
-        return check_typed_dict
+        return _check_typed_dict_in_module
     elif isclass(origin_type) and issubclass(
         origin_type,
         Tuple,  # type: ignore[arg-type]
     ):
         # NamedTuple
-        return check_tuple
+        return _check_tuple_in_module
     elif getattr(origin_type, "_is_protocol", False):
         return check_protocol
     elif isinstance(origin_type, ParamSpec):
@@ -2088,6 +2135,9 @@ def builtin_checker_lookup(  # noqa: C901
 
     return None
 
+
+_check_typed_dict_in_module = _checker_with_defining_module(check_typed_dict)
+_check_tuple_in_module = _checker_with_defining_module(check_tuple)
 
 checker_lookup_functions.append(builtin_checker_lookup)
 
