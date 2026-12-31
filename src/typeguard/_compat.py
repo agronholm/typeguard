@@ -20,15 +20,25 @@ from typing import (
     get_type_hints,
 )
 
-from typing_extensions import get_args, get_origin
+from typing_extensions import (
+    NotRequired,
+    ReadOnly,
+    Required,
+    get_args,
+    get_origin,
+    is_typeddict,
+)
 
 from ._checkers import (
+    _generic_field_bindings,
     _hashable_alias_args,
     _never_types,
+    _substitute_type_parameters,
     substitute_type_alias_args,
     type_alias_types,
 )
 from ._exceptions import TypeCheckError
+from ._memo import TypeCheckMemo
 
 _Key = tuple[int, tuple[Any, ...]]
 
@@ -120,6 +130,42 @@ def _variance(origin: type, count: int) -> tuple[int, ...]:
         )
 
     return (0,) * count
+
+
+def _typeddict_fields(
+    annotation: Any,
+) -> tuple[dict[str, Any], set[str], set[str]]:
+    cls = get_origin(annotation) or annotation
+    try:
+        hints = get_type_hints(cls, include_extras=True)
+    except NameError as exc:
+        raise TypeError(
+            f"expected a resolved type annotation, got {annotation!r}"
+        ) from exc
+
+    bindings, _ = _generic_field_bindings(
+        cls, get_args(annotation), TypeCheckMemo({}, {})
+    )
+    required = set(cls.__required_keys__)
+    readonly = set(getattr(cls, "__readonly_keys__", ()))
+    fields: dict[str, Any] = {}
+    for key, hint in hints.items():
+        # Postponed annotations don't always populate the class's key sets.
+        while (origin := get_origin(hint)) in (
+            Annotated,
+            NotRequired,
+            ReadOnly,
+            Required,
+        ):
+            if origin is NotRequired:
+                required.discard(key)
+            elif origin is Required:
+                required.add(key)
+            elif origin is ReadOnly:
+                readonly.add(key)
+            hint = get_args(hint)[0]
+        fields[key] = _substitute_type_parameters(hint, bindings.get(key, {}))
+    return fields, required, readonly
 
 
 class _TypeComparison:
@@ -244,6 +290,37 @@ class _TypeComparison:
 
         return self.compare(type(value), target)
 
+    def _compare_typed_dicts(self, source: Any, target: Any) -> bool:
+        src = get_origin(source) or source
+        if not is_typeddict(src):
+            # A plain dict doesn't guarantee the keys declared by a TypedDict.
+            return False
+
+        actual, source_required, src_readonly = _typeddict_fields(source)
+        expected, target_required, dest_readonly = _typeddict_fields(target)
+
+        for key, want in expected.items():
+            if key not in actual:
+                if key in target_required or key not in dest_readonly:
+                    return False
+                continue
+
+            src_required = key in source_required
+            dest_required = key in target_required
+            if dest_required and not src_required:
+                return False
+
+            got = actual[key]
+            if key in dest_readonly:
+                if not self.compare(got, want):
+                    return False
+            else:
+                if key in src_readonly or src_required != dest_required:
+                    return False
+                if not (self.compare(got, want) and self.compare(want, got)):
+                    return False
+        return True
+
     def _compare(self, source: Any, target: Any) -> bool:  # noqa: C901
         source = _normalize(source)
         target = _normalize(target)
@@ -284,6 +361,8 @@ class _TypeComparison:
 
         origin = get_origin(source) or source
         required = get_origin(target) or target
+        if is_typeddict(required):
+            return self._compare_typed_dicts(source, target)
         if required is float and issubclass(origin, int):
             return True
         if required is complex and issubclass(origin, (int, float)):
