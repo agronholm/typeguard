@@ -735,6 +735,41 @@ class TestParametrized:
         ):
             dummymodule_py312.ParametrizedClass[int]().method("str", 2)
 
+    def test_bound_func(self, dummymodule_py312):
+        assert dummymodule_py312.bound_type_param_func(1) == 1
+        with pytest.raises(
+            TypeCheckError, match=r'argument "x" \(str\) is not an instance of int'
+        ):
+            dummymodule_py312.bound_type_param_func("a")
+
+    @pytest.mark.parametrize(
+        "class_name", ["BoundParametrizedClass", "PartiallyInstrumentedClass"]
+    )
+    def test_bound_method(self, dummymodule_py312, class_name):
+        instance = getattr(dummymodule_py312, class_name)()
+        assert instance.method(1) == 1
+        with pytest.raises(
+            TypeCheckError, match=r'argument "x" \(str\) is not an instance of int'
+        ):
+            instance.method("a")
+
+    def test_method_shadows_class_type_param(self, dummymodule_py312):
+        instance = dummymodule_py312.BoundParametrizedClass()
+        assert instance.shadowing_method("a") == "a"
+        with pytest.raises(
+            TypeCheckError, match=r'argument "x" \(int\) is not an instance of str'
+        ):
+            instance.shadowing_method(1)
+
+    def test_type_of_type_param(self, dummymodule_py312):
+        assert dummymodule_py312.type_param_class_func(int) == 0
+
+    def test_param_spec(self, dummymodule_py312):
+        assert dummymodule_py312.param_spec_func(divmod, 7, 2) == (3, 1)
+
+    def test_type_var_tuple(self, dummymodule_py312):
+        assert dummymodule_py312.type_var_tuple_func((1, "a")) == (1, "a")
+
 
 class TestTypeAlias:
     @pytest.mark.parametrize(
