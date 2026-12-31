@@ -941,6 +941,13 @@ def check_tuple(  # noqa: C901
 
     if use_ellipsis:
         element_type = tuple_params[0]
+        # "*args: *tuple[int, str]" (PEP 646) is checked as
+        # "tuple[*tuple[int, str], ...]", where the unpacked tuple describes all the
+        # arguments, not each one of them
+        if (unpacked := _get_unpacked_tuple_args(element_type)) is not None:
+            check_tuple(value, tuple, unpacked or ((),), memo)
+            return
+
         samples = memo.config.collection_check_strategy.iterate_samples(value)
         for i, element in enumerate(samples):
             try:
