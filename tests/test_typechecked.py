@@ -688,6 +688,58 @@ def test_partialmethod_of_classmethod():
     )
 
 
+def test_partialmethod_of_staticmethod():
+    @typechecked
+    class Foo:
+        @staticmethod
+        def add(x: int, *, y: int) -> int:
+            return x + y
+
+        add_one = functools.partialmethod(add, y=1)
+
+    assert Foo.add_one(2) == 3
+    assert Foo().add_one(2, y=3) == 5
+    with pytest.raises(TypeCheckError, match='argument "y"'):
+        Foo.add_one(2, y="bad")
+
+
+def test_custom_cached_property_keeps_its_state():
+    class TaggedProperty(functools.cached_property):
+        def __init__(self, func, *, tag):
+            super().__init__(func)
+            self.tag = tag
+
+    class Foo:
+        def read(self) -> int:
+            return 42
+
+        value = TaggedProperty(read, tag="custom")
+
+    original = vars(Foo)["value"]
+    typechecked(Foo)
+    assert vars(Foo)["value"] is original
+    assert original.tag == "custom"
+    assert Foo().value == 42
+
+
+def test_custom_partialmethod_keeps_its_state():
+    class TaggedMethod(functools.partialmethod):
+        pass
+
+    class Foo:
+        def add(self, x: int, y: int) -> int:
+            return x + y
+
+        add_one = TaggedMethod(add, 1)
+        add_one.tag = "custom"
+
+    original = vars(Foo)["add_one"]
+    typechecked(Foo)
+    assert vars(Foo)["add_one"] is original
+    assert original.tag == "custom"
+    assert Foo().add_one(2) == 3
+
+
 def test_nested_function_keeps_closure_over_sibling_function():
     def outer():
         def helper() -> int:

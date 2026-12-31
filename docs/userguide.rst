@@ -245,12 +245,14 @@ classes, in which case all the contained methods are instrumented::
 
     @typechecked
     class SomeClass:
-        # All type annotated methods (including static and class methods, properties,
-        # cached properties and partial methods)
-        # are type checked.
-        # Does not apply to inner classes!
-        def method(x: int) -> int:
+        # Type checking also applies to static methods, class methods and
+        # properties, but does not extend to inner classes.
+        def method(self, x: int) -> int:
             ...
+
+The class decorator also checks methods defined with :func:`functools.cached_property`
+and :class:`functools.partialmethod`. It leaves subclasses of these two descriptors
+unchanged to preserve their custom initialization and state.
 
 The decorator instruments functions by fetching the source code, parsing it to an
 abstract syntax tree using :func:`ast.parse`, modifying it to add type checking, and

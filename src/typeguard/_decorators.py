@@ -466,7 +466,7 @@ def typechecked(  # noqa: C901
     This can also be used as a class decorator. This will instrument all type annotated
     methods, including :func:`@classmethod <classmethod>`,
     :func:`@staticmethod <staticmethod>`, :class:`@property <property>`,
-    :class:`@cached_property <functools.cached_property>` and
+    :func:`@cached_property <functools.cached_property>` and
     :class:`partialmethod <functools.partialmethod>` decorated methods in the class.
 
     .. note:: The decorator returns the original function or class when Python runs
@@ -546,25 +546,27 @@ def typechecked(  # noqa: C901
                             kwargs[name] = retval
 
                 setattr(target, key, attr.__class__(**kwargs))
-            elif isinstance(attr, cached_property):
+            # Custom descriptors may need extra constructor arguments or carry
+            # their own state. Leave them intact as in earlier releases.
+            elif type(attr) is cached_property:
                 if is_method_of(attr.func, target):
                     retval = instrument(attr.func, owner=target)
                     if isfunction(retval):
-                        cached_wrapper = attr.__class__(retval)
+                        cached_wrapper = cached_property(retval)
                         # The replacement is installed after class creation,
                         # so __set_name__ will not run on its own.
                         cached_wrapper.__set_name__(target, key)
                         setattr(target, key, cached_wrapper)
-            elif isinstance(attr, partialmethod):
+            elif type(attr) is partialmethod:
                 func = attr.func
-                if isinstance(func, (classmethod, staticmethod)):
+                if type(func) is classmethod or type(func) is staticmethod:
                     if is_method_of(func.__func__, target):
                         retval = instrument(func.__func__, owner=target)
                         if isfunction(retval):
                             setattr(
                                 target,
                                 key,
-                                attr.__class__(
+                                partialmethod(
                                     func.__class__(retval),
                                     *attr.args,
                                     **attr.keywords,
@@ -576,7 +578,7 @@ def typechecked(  # noqa: C901
                         setattr(
                             target,
                             key,
-                            attr.__class__(retval, *attr.args, **attr.keywords),
+                            partialmethod(retval, *attr.args, **attr.keywords),
                         )
 
         return target
