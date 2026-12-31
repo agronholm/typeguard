@@ -894,35 +894,6 @@ class TestUserDictAndMappingProxy:
             ).match("is not an instance of int")
 
 
-class TestAnyNamedTuple:
-    class Point(NamedTuple):
-        x: int
-
-    Pair = namedtuple("Pair", "a b")  # noqa: PYI024
-
-    @pytest.mark.parametrize(
-        "value",
-        [
-            pytest.param(Point(1), id="class"),
-            pytest.param(Pair(1, 2), id="factory"),
-        ],
-    )
-    def test_match(self, value: Any) -> None:
-        check_type(value, NamedTuple)
-        check_type(type(value), Type[NamedTuple])
-
-    @pytest.mark.parametrize(
-        "value",
-        [pytest.param(1, id="int"), pytest.param((1, 2), id="plain_tuple")],
-    )
-    def test_mismatch(self, value: Any) -> None:
-        with pytest.raises(TypeCheckError, match="is not a named tuple$"):
-            check_type(value, NamedTuple)
-
-        with pytest.raises(TypeCheckError, match="is not a named tuple class"):
-            check_type(type(value), Type[NamedTuple])
-
-
 class TestTypedDictClass:
     def test_required_key_cannot_be_optional(self, typing_provider: Any) -> None:
         class Mandatory(typing_provider.TypedDict):
@@ -2815,6 +2786,35 @@ class TestTypevar:
         pytest.raises(TypeCheckError, check_type, 2.5, TIntStr).match(
             r"float does not match any of the constraints \(int, str\)"
         )
+
+
+class TestAnyNamedTuple:
+    class Point(NamedTuple):
+        x: int
+
+    Pair = namedtuple("Pair", "a b")  # noqa: PYI024
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(Point(1), id="class"),
+            pytest.param(Pair(1, 2), id="factory"),
+        ],
+    )
+    def test_match(self, value: Any) -> None:
+        check_type(value, NamedTuple)
+        check_type(type(value), Type[NamedTuple])
+
+    @pytest.mark.parametrize(
+        "value",
+        [pytest.param(1, id="int"), pytest.param((1, 2), id="plain_tuple")],
+    )
+    def test_mismatch(self, value: Any) -> None:
+        with pytest.raises(TypeCheckError, match="is not a named tuple$"):
+            check_type(value, NamedTuple)
+
+        with pytest.raises(TypeCheckError, match="is not a named tuple class"):
+            check_type(type(value), Type[NamedTuple])
 
 
 class TestNewType:
