@@ -393,6 +393,19 @@ def check_mapping(  # noqa: C901
 
     if args:
         key_type, value_type = args
+
+        # "**kwargs: Unpack[TD]" (PEP 692) is checked as "dict[str, Unpack[TD]]", where
+        # TD describes the whole dict, not the type of each value
+        if get_origin(value_type) in _unpack_origins():
+            unpacked = get_args(value_type)[0]
+            if isinstance(unpacked, ForwardRef):
+                unpacked = resolve_forwardref(unpacked, memo)
+
+            typed_dict = get_origin(unpacked) or unpacked
+            if is_typeddict(typed_dict):
+                check_typed_dict(value, typed_dict, get_args(unpacked), memo)
+                return
+
         if key_type is not Any or value_type is not Any:
             samples = memo.config.collection_check_strategy.iterate_samples(
                 value.items()
