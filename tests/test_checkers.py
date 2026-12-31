@@ -2641,6 +2641,53 @@ class TestType:
     def test_annotated_union(self):
         check_type(int, type[Annotated[Union[int, str], "meta"]])
 
+    def test_annotated_forward_ref(self):
+        annotation = type[Annotated["Parent", "meta"]]
+        check_type(Child, annotation)
+        with pytest.raises(TypeCheckError, match="is not a subclass of"):
+            check_type(int, annotation)
+
+    @pytest.mark.parametrize(
+        "policy, contextmanager",
+        [
+            pytest.param(ForwardRefPolicy.ERROR, pytest.raises(NameError), id="error"),
+            pytest.param(
+                ForwardRefPolicy.WARN, pytest.warns(TypeHintWarning), id="warn"
+            ),
+            pytest.param(ForwardRefPolicy.IGNORE, nullcontext(), id="ignore"),
+        ],
+    )
+    def test_forward_ref_policy(self, policy, contextmanager):
+        with contextmanager:
+            check_type(int, Type[ForwardRef("MissingClass")], forward_ref_policy=policy)
+
+    def test_cyclic_forward_ref(self):
+        Cyclic = Annotated["Cyclic", "meta"]
+        check_type(int, type[Cyclic])
+
+    @pytest.mark.parametrize("recursive_first", [True, False])
+    def test_recursive_union_forward_ref(self, recursive_first):
+        ref = Annotated["Recursive", "meta"]
+        members = Union[ref, Parent] if recursive_first else Union[Parent, ref]
+        Recursive = TypeAliasType("Recursive", members)
+        check_type(Child, type[Recursive])
+        with pytest.raises(TypeCheckError, match="is not a subclass of"):
+            check_type(int, type[Recursive])
+
+    def test_indirect_recursive_union(self):
+        Left = TypeAliasType("Left", Union[Annotated["Right", "meta"], Parent])
+        Right = TypeAliasType("Right", Union[Left, bytes])
+        check_type(bytes, type[Right])
+        check_type(Child, type[Left])
+        with pytest.raises(TypeCheckError, match="is not a subclass of"):
+            check_type(str, type[Left])
+
+    def test_recursive_union_without_alias(self):
+        Recursive = Union[ForwardRef("Recursive"), Parent]
+        check_type(Child, type[Recursive])
+        with pytest.raises(TypeCheckError, match="is not a subclass of"):
+            check_type(int, type[Recursive])
+
     @pytest.mark.parametrize(
         "annotation",
         [
