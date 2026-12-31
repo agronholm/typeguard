@@ -24,6 +24,7 @@ from typing_extensions import get_args, get_origin
 
 from ._checkers import (
     _hashable_alias_args,
+    _iter_callable_args,
     _never_types,
     substitute_type_alias_args,
     type_alias_types,
@@ -390,31 +391,91 @@ def _require_compatible(source: Any, target: Any, where: str) -> None:
     raise TypeCheckError(f"has an incompatible {where} annotation")
 
 
+_UNSPECIFIED = object()
+
+
+def _check_positional_types(
+    function: Any, signature: inspect.Signature, arguments: list[Any]
+) -> None:
+    expected = iter(arguments)
+    for param in signature.parameters.values():
+        if param.kind is inspect.Parameter.VAR_POSITIONAL:
+            types = list(expected)
+        elif param.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            try:
+                types = [next(expected)]
+            except StopIteration:
+                break
+        else:
+            continue
+
+        for argument in types:
+            if argument is not _UNSPECIFIED:
+                where = f"argument {param.name!r}"
+                actual = _annotation(function, param.annotation, where)
+                _require_compatible(argument, actual, where)
+
+
+def _check_packed_types(
+    function: Any, signature: inspect.Signature, arguments: list[Any]
+) -> None:
+    expanded = list(_iter_callable_args(arguments))
+    types = [item for item, _ in expanded]
+    packs = [index for index, (_, variadic) in enumerate(expanded) if variadic]
+    if not packs:
+        return _check_positional_types(function, signature, types)
+
+    if len(packs) > 1:
+        raise TypeCheckError("cannot bind multiple variadic argument packs")
+
+    index = packs[0]
+    prefix, pack, suffix = types[:index], types[index], types[index + 1 :]
+    # Once the suffix has reached *args, longer packs only repeat the same
+    # comparisons. A concrete element type must work for every length.
+    slots = [
+        param
+        for param in signature.parameters.values()
+        if param.kind
+        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if pack is not Any:
+        for length in range(max(0, len(slots) - len(prefix)) + 2):
+            supplied = prefix + [pack] * length + suffix
+            _check_positional_types(function, signature, supplied)
+        return
+
+    # An unbound TypeVarTuple only needs one possible binding. Its elements
+    # have no constraints, but the prefix and suffix still do.
+    required = sum(param.default is inspect.Parameter.empty for param in slots)
+    minimum = max(0, required - len(prefix) - len(suffix))
+    maximum = max(minimum, len(slots) - len(prefix))
+    has_star = any(
+        p.kind is inspect.Parameter.VAR_POSITIONAL
+        for p in signature.parameters.values()
+    )
+    if not has_star:
+        maximum -= len(suffix)
+
+    for length in range(minimum, maximum + 1):
+        try:
+            supplied = prefix + [_UNSPECIFIED] * length + suffix
+            _check_positional_types(function, signature, supplied)
+            return
+        except TypeCheckError:
+            if length == maximum:
+                raise
+
+
 def check_callable_annotations(
     value: Any, signature: inspect.Signature, arguments: Any, result: Any
 ) -> None:
     value = _unwrap_partial(value)
     function = value.__init__ if inspect.isclass(value) else _implementation(value)
     if isinstance(arguments, list):
-        expected = iter(arguments)
-        for param in signature.parameters.values():
-            if param.kind is inspect.Parameter.VAR_POSITIONAL:
-                types = list(expected)
-            elif param.kind in (
-                inspect.Parameter.POSITIONAL_ONLY,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            ):
-                try:
-                    types = [next(expected)]
-                except StopIteration:
-                    break
-            else:
-                continue
-
-            for argument in types:
-                where = f"argument {param.name!r}"
-                actual = _annotation(function, param.annotation, where)
-                _require_compatible(argument, actual, where)
+        _check_packed_types(function, signature, arguments)
 
     if result is Any:
         return

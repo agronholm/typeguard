@@ -270,15 +270,11 @@ def check_callable(  # noqa: C901
             # arguments that are always passed and the variadic part, if there is one
             num_expected_args = 0
             variadic_type: Any = _missing
-            pending = list(argument_types)
-            while pending:
-                unpacked_args = _get_unpacked_tuple_args(pending.pop())
-                if unpacked_args is None:
-                    num_expected_args += 1
-                elif unpacked_args and unpacked_args[-1] is Ellipsis:
-                    variadic_type = unpacked_args[0]
+            for argument, variadic in _iter_callable_args(argument_types):
+                if variadic:
+                    variadic_type = argument
                 else:
-                    pending.extend(unpacked_args)
+                    num_expected_args += 1
 
             # A TypeVarTuple or *tuple[Any, ...] stands for any number of arguments that
             # suits the callable, while *tuple[X, ...] requires it to accept them all
@@ -776,6 +772,28 @@ def check_set(  # noqa: C901
                 raise
 
 
+def _iter_callable_args(
+    arguments: list[Any],
+) -> collections.abc.Iterator[tuple[Any, bool]]:
+    # Keep ancestors local to each branch. The same pack can be used twice.
+    pending: list[tuple[Any, tuple[Any, ...]]] = [
+        (arg, ()) for arg in reversed(arguments)
+    ]
+    while pending:
+        arg, parents = pending.pop()
+        unpacked = _get_unpacked_tuple_args(arg)
+        if unpacked is None:
+            yield arg, False
+        elif unpacked and unpacked[-1] is Ellipsis:
+            yield unpacked[0], True
+        else:
+            if any(arg is parent for parent in parents):
+                raise TypeCheckError("cannot expand a recursive callable argument")
+
+            path = (*parents, arg)
+            pending.extend((child, path) for child in reversed(unpacked))
+
+
 def _get_unpacked_tuple_args(param: Any) -> tuple[Any, ...] | None:
     """
     Return the type arguments of an unpacked tuple (``*tuple[str, ...]`` or
@@ -792,8 +810,13 @@ def _get_unpacked_tuple_args(param: Any) -> tuple[Any, ...] | None:
         origin is typing_extensions.Unpack or origin is getattr(typing, "Unpack", None)
     ):
         inner = get_args(param)[0]
+        aliases: set[Any] = set()
         while type(inner) in type_alias_types or get_origin(inner) is Annotated:
             if type(inner) in type_alias_types:
+                if inner in aliases:
+                    raise TypeCheckError("cannot unpack a recursive type alias")
+
+                aliases.add(inner)
                 inner = inner.__value__
             else:
                 inner = inner.__origin__

@@ -188,6 +188,12 @@ requested return type. Optional extra arguments may be omitted. An ellipsis
 in the callable type leaves the arguments unchecked, and an ``Any`` result
 leaves the return annotation unchecked.
 
+Fixed unpacked tuples describe one position per element. A typed variadic
+tuple must work for every length, including zero. For an unbound
+``TypeVarTuple`` or an unpacked ``tuple[Any, ...]``, the checker looks for a
+call shape that fits the declared prefix and suffix. The unspecified elements
+do not constrain parameter types.
+
 The marker requires an inspectable signature with annotations for the checked
 positions. It accepts resolved annotations and simple names in strings.
 Compound strings such as ``"list[int]"`` are left unevaluated and cause

@@ -235,6 +235,23 @@ class TestCallable:
     def test_typevartuple(self, func):
         check_type(func, Callable[[Unpack[Ts]], None])
 
+    @pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 695")
+    @pytest.mark.parametrize(
+        "name", ["Cyclic", "Indirect", "RecursivePack", "LeftPack"]
+    )
+    def test_recursive_callable_unpack(self, name):
+        from . import dummymodule_py312
+
+        alias = getattr(dummymodule_py312, name)
+        with pytest.raises(TypeCheckError, match="recursive"):
+            check_type(lambda *args: None, Callable[[Unpack[alias]], None])
+
+    def test_repeated_callable_unpack(self):
+        pair = Unpack[Tuple[int, str]]
+        annotation = Callable[[pair, pair], None]
+        check_type(lambda a, b, c, d: None, annotation)
+        pytest.raises(TypeCheckError, check_type, lambda a, b: None, annotation)
+
     def test_typevartuple_after_argument(self):
         annotation = Callable[[int, Unpack[Ts]], None]
         check_type(lambda x: None, annotation)

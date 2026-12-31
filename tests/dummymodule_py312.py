@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Unpack
 
 from typeguard import typechecked
 
@@ -6,6 +6,10 @@ if TYPE_CHECKING:
     type GuardedAlias = list[int]
 
 type Cyclic = Cyclic
+# TypeAliasType cannot be unpacked with a star on Python 3.12 and 3.13.
+type RecursivePack = tuple[Unpack[RecursivePack]]  # noqa: UP044
+type LeftPack = tuple[Unpack[RightPack]]  # noqa: UP044
+type RightPack = tuple[Unpack[LeftPack]]  # noqa: UP044
 type Indirect = Annotated[Link, "meta"]
 type Link = Indirect
 type Foo = list[int]
