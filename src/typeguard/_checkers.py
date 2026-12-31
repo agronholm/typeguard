@@ -1819,20 +1819,6 @@ def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
             return tuple(freeze(part) for part in item)
         if isinstance(item, tuple):
             return tuple(freeze(part) for part in item)
-
-        # Concrete containers end alias expansion. Their inner arguments can
-        # grow indefinitely along a recursive branch (A[T] = T | A[list[T]]).
-        # Keep nested aliases distinct so Identity[Identity[int]] still works.
-        origin = get_origin(item)
-        if origin is Annotated:
-            return freeze(get_args(item)[0])
-        if (
-            isclass(origin)
-            and origin not in (Union, UnionType)
-            and not is_typeddict(origin)
-        ):
-            return origin
-
         try:
             hash(item)
         except TypeError:
@@ -1840,6 +1826,22 @@ def _hashable_alias_args(args: tuple[Any, ...]) -> tuple[Any, ...]:
         return item
 
     return tuple(freeze(arg) for arg in args)
+
+
+def _expansion_argument(arg: Any) -> Any:
+    # A concrete container ends alias expansion, even when its items grow
+    # indefinitely along a recursive branch (A[T] = T | A[list[T]]). Keep this
+    # simplification local to expansion. Type comparisons need the item types.
+    while (origin := get_origin(arg)) is Annotated:
+        arg = get_args(arg)[0]
+
+    if (
+        isclass(origin)
+        and origin not in (Union, UnionType)
+        and not is_typeddict(origin)
+    ):
+        return origin
+    return arg
 
 
 def _has_fixed_alias_cycle(alias: Any) -> bool:
@@ -1874,7 +1876,8 @@ def _expand_parametrized_aliases(
         if type(origin_type) not in type_alias_types or not get_args(annotation):
             return annotation
         args = get_args(annotation)
-        key = (id(origin_type), _hashable_alias_args(args))
+        key_args = tuple(_expansion_argument(arg) for arg in args)
+        key = (id(origin_type), _hashable_alias_args(key_args))
         # Growing aliases such as A[T] = A[list[T]] never repeat a key.
         if key in seen_aliases or _has_fixed_alias_cycle(origin_type):
             return _missing
