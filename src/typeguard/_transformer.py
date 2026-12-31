@@ -246,6 +246,9 @@ class TransformMemo:
 
                 self.code_inject_index = index
                 break
+            else:
+                # The body is empty or only has a docstring, which must stay first
+                self.code_inject_index = len(self.node.body)
 
     def get_unused_name(self, name: str) -> str:
         memo: TransformMemo | None = self
