@@ -944,7 +944,7 @@ def check_uniontype(
     raise TypeCheckError(f"did not match any element in the union:\n{formatted_errors}")
 
 
-def check_class(  # noqa: C901
+def check_class(
     value: Any,
     origin_type: Any,
     args: tuple[Any, ...],
@@ -956,14 +956,25 @@ def check_class(  # noqa: C901
     if not args:
         return
 
-    # Forward references, aliases, Annotated and NewType can wrap each other.
-    # As in check_type_internal, a cycle has no concrete type to check against.
-    expected_class = args[0]
+    _check_class_member(value, args[0], memo, None)
+
+
+def _check_class_member(  # noqa: C901
+    value: Any,
+    expected_class: Any,
+    memo: TypeCheckMemo,
+    ancestors: set[Any] | None,
+) -> None:
+    # Within a single chain, a cycle has no concrete type to check against.
+    # A branch leading back to an enclosing union must instead try its siblings.
     seen: set[Any] | None = None
     while True:
         if type(expected_class) in type_alias_types or isinstance(
             expected_class, ForwardRef
         ):
+            if ancestors is not None and expected_class in ancestors:
+                raise TypeCheckError("recursive reference to an enclosing union")
+
             if seen is None:
                 seen = set()
             elif expected_class in seen:
@@ -997,6 +1008,9 @@ def check_class(  # noqa: C901
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
     elif get_origin(expected_class) in (Union, UnionType):
+        if seen:
+            ancestors = ancestors | seen if ancestors else seen
+
         errors: dict[str, TypeCheckError] = {}
         try:
             for arg in get_args(expected_class):
@@ -1004,7 +1018,7 @@ def check_class(  # noqa: C901
                     return
 
                 try:
-                    check_class(value, type, (arg,), memo)
+                    _check_class_member(value, arg, memo, ancestors)
                     return
                 except TypeCheckError as exc:
                     errors[get_type_name(arg)] = exc
