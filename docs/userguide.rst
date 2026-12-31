@@ -357,9 +357,10 @@ on individual methods::
     IntBox(1)    # Accepted
     IntBox("x")  # Raises TypeCheckError
 
-The option is off by default. It uses concrete types in the bases of the
-actual subclass. Instantiating ``Box[int]`` directly does not make the type
-argument available during initialization. Unresolved or conflicting bindings
+The option is off by default. If you're using the pytest plugin, you can pass
+the ``--typeguard-check-generic-bases`` flag to enable it for instrumented
+packages. It uses concrete types in the bases of the actual subclass.
+Instantiating ``Box[int]`` directly does not make the type argument available during initialization. Unresolved or conflicting bindings
 retain the ordinary bound and constraint checks.
 
 
