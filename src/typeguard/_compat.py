@@ -252,6 +252,42 @@ class _TypeComparison:
             for actual, want in zip(source, target)
         )
 
+    def _compare_named_tuple(
+        self, source: Any, dest: Any, expected: tuple[Any, ...]
+    ) -> bool | None:
+        cls = get_origin(source) or source
+        if not (
+            inspect.isclass(cls)
+            and issubclass(cls, tuple)
+            and isinstance(getattr(cls, "_fields", None), tuple)
+        ):
+            return None
+        if dest is not tuple and dest not in (
+            abc.Iterable,
+            abc.Collection,
+            abc.Sequence,
+            abc.Reversible,
+        ):
+            return None
+        memo = self.memo or TypeCheckMemo({}, {})
+        try:
+            hints = get_type_hints(cls)
+        except NameError as exc:
+            raise TypeError(
+                f"expected a resolved type annotation, got {source!r}"
+            ) from exc
+
+        bindings, _ = _generic_field_bindings(cls, get_args(source), memo)
+        fields = tuple(
+            _substitute_type_parameters(hints.get(name, Any), bindings.get(name, {}))
+            for name in getattr(cls, "_fields")
+        )
+        if dest is tuple:
+            return self._tuple_args(fields, expected)
+        return len(expected) == 1 and all(
+            self.compare(field, expected[0]) for field in fields
+        )
+
     def _compare_args(self, source: Any, target: Any) -> bool:  # noqa: C901
         src = get_origin(source) or source
         dest = get_origin(target) or target
@@ -261,6 +297,10 @@ class _TypeComparison:
             dest is tuple and target is not tuple and target is not typing.Tuple
         ):
             return True
+
+        named_tuple = self._compare_named_tuple(source, dest, expected)
+        if named_tuple is not None:
+            return named_tuple
 
         # These concrete sequences have a known item type even when the
         # source has no type arguments.
