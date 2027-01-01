@@ -1595,7 +1595,10 @@ def check_signature_compatible(  # noqa: C901
             and subject_arg.name in protocol_kwonlyargs
         ):
             # A protocol positional argument must never also fill a keyword target.
-            if expected_varargs or index < len(protocol_args):
+            # A gradual protocol only forwards real variadic positional arguments.
+            if (expected_varargs and (not is_gradual or has_varargs)) or index < len(
+                protocol_args
+            ):
                 raise TypeCheckError(
                     f"has a positional argument ({subject_arg.name}) that conflicts "
                     "with a keyword-only argument in the protocol"
@@ -1714,6 +1717,14 @@ def _is_any_annotation(annotation: Any, namespace: dict[str, Any]) -> bool:
     if not isinstance(annotation, str):
         return False
 
+    # Quotes around a deferred annotation leave one pair in the string
+    if (
+        len(annotation) > 1
+        and annotation[0] == annotation[-1]
+        and annotation[0] in "'\""
+    ):
+        annotation = annotation[1:-1]
+
     names = annotation.split(".")
     if not all(name.isidentifier() for name in names):
         return False
@@ -1721,7 +1732,7 @@ def _is_any_annotation(annotation: Any, namespace: dict[str, Any]) -> bool:
     try:
         obj = namespace[names[0]]
         for name in names[1:]:
-            obj = getattr(obj, name)
+            obj = inspect.getattr_static(obj, name)
     except (KeyError, AttributeError):
         return False
 

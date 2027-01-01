@@ -3388,6 +3388,19 @@ class NotTyping:
     Any = int
 
 
+class _LookupMeta(type):
+    lookups = 0
+
+    @property
+    def Any(cls) -> object:
+        _LookupMeta.lookups += 1
+        return Any
+
+
+class LookupSpy(metaclass=_LookupMeta):
+    pass
+
+
 class TestProtocol:
     @pytest.mark.parametrize(
         "subject",
@@ -4721,6 +4734,53 @@ class TestProtocol:
         check_type(Foo(), AliasProtocol)
         pytest.raises(TypeCheckError, check_type, Foo(), ShadowedProtocol).match(
             "should accept variable positional arguments but doesn't"
+        )
+
+    def test_gradual_signature_quoted_deferred_any(self) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, *args: '"Any"', **kwargs: "'Any'") -> None:
+                pass
+
+        class Foo:
+            def meth(self, x: int) -> None:
+                pass
+
+        check_type(Foo(), MyProtocol)
+
+    def test_gradual_signature_does_not_run_properties(self) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, *args: "LookupSpy.Any", **kwargs: "LookupSpy.Any") -> None:
+                pass
+
+        class Foo:
+            def meth(self, x: int) -> None:
+                pass
+
+        lookups = _LookupMeta.lookups
+        pytest.raises(TypeCheckError, check_type, Foo(), MyProtocol)
+        assert _LookupMeta.lookups == lookups
+
+    def test_gradual_signature_keyword_only_argument_filled_by_name(self) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, *args: Any, mode: str, **kwargs: Any) -> None:
+                pass
+
+        class Foo:
+            def meth(self, mode: str) -> None:
+                pass
+
+        class Bar:
+            def meth(self, *args: Any, mode: str) -> None:
+                pass
+
+        class Baz:
+            def meth(self, mode: str, *args: Any) -> None:
+                pass
+
+        check_type(Foo(), MyProtocol)
+        check_type(Bar(), MyProtocol)
+        pytest.raises(TypeCheckError, check_type, Baz(), MyProtocol).match(
+            "conflicts with a keyword-only argument in the protocol"
         )
 
     def test_gradual_signature_needs_any(self) -> None:
