@@ -1495,6 +1495,9 @@ def check_signature_compatible(  # noqa: C901
             f"should be a {protocol_type} method but it's an instance method"
         )
 
+    # Per the typing spec, "*args: Any, **kwargs: Any" (or the unannotated form) in
+    # the protocol stands for "...", so any further parameters are acceptable
+    is_gradual = _is_gradual_signature(protocol_sig, protocol_attr)
     expected_varargs = any(
         param
         for param in protocol_sig.parameters.values()
@@ -1505,7 +1508,7 @@ def check_signature_compatible(  # noqa: C901
         for param in subject_sig.parameters.values()
         if param.kind is Parameter.VAR_POSITIONAL
     )
-    if expected_varargs and not has_varargs:
+    if expected_varargs and not has_varargs and not is_gradual:
         raise TypeCheckError("should accept variable positional arguments but doesn't")
 
     protocol_has_varkwargs = any(
@@ -1518,7 +1521,7 @@ def check_signature_compatible(  # noqa: C901
         for param in subject_sig.parameters.values()
         if param.kind is Parameter.VAR_KEYWORD
     )
-    if protocol_has_varkwargs and not subject_has_varkwargs:
+    if protocol_has_varkwargs and not subject_has_varkwargs and not is_gradual:
         raise TypeCheckError("should accept variable keyword arguments but doesn't")
 
     protocol_args = [
@@ -1592,7 +1595,10 @@ def check_signature_compatible(  # noqa: C901
             and subject_arg.name in protocol_kwonlyargs
         ):
             # A protocol positional argument must never also fill a keyword target.
-            if expected_varargs or index < len(protocol_args):
+            # A gradual protocol only forwards real variadic positional arguments.
+            if (expected_varargs and (not is_gradual or has_varargs)) or index < len(
+                protocol_args
+            ):
                 raise TypeCheckError(
                     f"has a positional argument ({subject_arg.name}) that conflicts "
                     "with a keyword-only argument in the protocol"
@@ -1602,7 +1608,7 @@ def check_signature_compatible(  # noqa: C901
 
     for protocol_arg, subject_arg in zip_longest(protocol_args, subject_args):
         if protocol_arg is None:
-            if subject_arg.name in subject_kwonlyargs:
+            if is_gradual or subject_arg.name in subject_kwonlyargs:
                 continue
             if subject_arg.default is Parameter.empty:
                 raise TypeCheckError("has too many mandatory positional arguments")
@@ -1637,6 +1643,7 @@ def check_signature_compatible(  # noqa: C901
 
         if (
             protocol_has_varkwargs
+            and not is_gradual
             and protocol_arg.kind is Parameter.POSITIONAL_ONLY
             and subject_arg.kind is Parameter.POSITIONAL_OR_KEYWORD
         ):
@@ -1685,15 +1692,68 @@ def check_signature_compatible(  # noqa: C901
                 f"has a mandatory argument ({name}) that is optional in the protocol"
             )
 
+    # A gradual protocol accepts any extra keyword-only argument, except one that
+    # takes the name of a fixed parameter, which callers may pass by position
+    protocol_arg_names = {param.name for param in protocol_args}
     if extra_kwonlyargs := [
         param.name
         for param in subject_kwonlyargs.values()
-        if param.default is Parameter.empty and param.name not in protocol_kwonlyargs
+        if param.default is Parameter.empty
+        and param.name not in protocol_kwonlyargs
+        and (not is_gradual or param.name in protocol_arg_names)
     ]:
         raise TypeCheckError(
             "has mandatory keyword-only arguments not present in the protocol: "
             + ", ".join(extra_kwonlyargs)
         )
+
+
+def _is_any_annotation(annotation: Any, namespace: dict[str, Any]) -> bool:
+    if (
+        annotation is Parameter.empty
+        or annotation is Any
+        or annotation is typing_extensions.Any
+    ):
+        return True
+
+    # Deferred annotations arrive as strings. Resolve a plain (dotted) name in the
+    # protocol's module without evaluating any expression.
+    if not isinstance(annotation, str):
+        return False
+
+    # Quotes around a deferred annotation leave one pair in the string
+    if (
+        len(annotation) > 1
+        and annotation[0] == annotation[-1]
+        and annotation[0] in "'\""
+    ):
+        annotation = annotation[1:-1]
+
+    names = annotation.split(".")
+    if not all(name.isidentifier() for name in names):
+        return False
+
+    try:
+        obj = namespace[names[0]]
+        for name in names[1:]:
+            obj = inspect.getattr_static(obj, name)
+    except (KeyError, AttributeError):
+        return False
+
+    return obj is Any or obj is typing_extensions.Any
+
+
+def _is_gradual_signature(sig: inspect.Signature, func: Any) -> bool:
+    func = inspect.unwrap(getattr(func, "__func__", func))
+    namespace = getattr(func, "__globals__", {})
+    kinds = {
+        param.kind: param.annotation
+        for param in sig.parameters.values()
+        if param.kind in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+    }
+    return len(kinds) == 2 and all(
+        _is_any_annotation(annotation, namespace) for annotation in kinds.values()
+    )
 
 
 class _ProtocolCheckMemo(TypeCheckMemo):

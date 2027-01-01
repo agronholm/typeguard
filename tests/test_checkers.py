@@ -3379,6 +3379,28 @@ class TestIOClass:
             check_type(cls, annotation)
 
 
+# Names that deferred protocol annotations resolve to, as in a module written with
+# "from typing import Any as Wildcard"
+Wildcard = Any
+
+
+class NotTyping:
+    Any = int
+
+
+class _LookupMeta(type):
+    lookups = 0
+
+    @property
+    def Any(cls) -> object:
+        _LookupMeta.lookups += 1
+        return Any
+
+
+class LookupSpy(metaclass=_LookupMeta):
+    pass
+
+
 class TestProtocol:
     @pytest.mark.parametrize(
         "subject",
@@ -4628,6 +4650,192 @@ class TestProtocol:
             f"{MyProtocol.__qualname__} protocol because its 'meth' method should "
             f"accept variable keyword arguments but doesn't"
         )
+
+    def test_gradual_varargs_and_kwargs(self) -> None:
+        class AnnotatedProtocol(Protocol):
+            def meth(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            def __call__(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+        class UnannotatedProtocol(Protocol):
+            def meth(self, *args, **kwargs) -> None:
+                pass
+
+            def __call__(self, *args, **kwargs) -> None:
+                pass
+
+        class StringAnnotatedProtocol(Protocol):
+            def meth(self, *args: "Any", **kwargs: "Any") -> None:
+                pass
+
+        class Foo:
+            def meth(self, x: int, *, key: str) -> None:
+                pass
+
+            def __call__(self) -> None:
+                pass
+
+        check_type(Foo(), AnnotatedProtocol)
+        check_type(Foo(), UnannotatedProtocol)
+        check_type(Foo(), StringAnnotatedProtocol)
+
+    def test_gradual_signature_keeps_leading_arguments(self) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, x: int, /, *args: Any, **kwargs: Any) -> None:
+                pass
+
+        class Foo:
+            def meth(self) -> None:
+                pass
+
+        pytest.raises(TypeCheckError, check_type, Foo(), MyProtocol).match(
+            f"^{qualified_name(Foo)} is not compatible with the "
+            f"{MyProtocol.__qualname__} protocol because its 'meth' method has too "
+            f"few positional arguments"
+        )
+
+    def test_gradual_signature_positional_only_argument(self) -> None:
+        class MyProtocol(Protocol):
+            def __call__(self, x: int, /, *args: Any, **kwargs: Any) -> None:
+                pass
+
+        def callback(number: int) -> None:
+            pass
+
+        check_type(callback, MyProtocol)
+
+    def test_gradual_signature_keyword_only_argument_named_like_fixed(self) -> None:
+        class MyProtocol(Protocol):
+            def __call__(self, x: int, *args: Any, **kwargs: Any) -> None:
+                pass
+
+        def callback(*args: Any, x: int) -> None:
+            pass
+
+        pytest.raises(TypeCheckError, check_type, callback, MyProtocol).match(
+            "has mandatory keyword-only arguments not present in the protocol: x"
+        )
+
+    def test_gradual_signature_resolves_deferred_any(self) -> None:
+        class AliasProtocol(Protocol):
+            def meth(self, *args: "Wildcard", **kwargs: "Wildcard") -> None:
+                pass
+
+        class ShadowedProtocol(Protocol):
+            def meth(self, *args: "NotTyping.Any", **kwargs: "NotTyping.Any") -> None:
+                pass
+
+        class Foo:
+            def meth(self, x: int) -> None:
+                pass
+
+        check_type(Foo(), AliasProtocol)
+        pytest.raises(TypeCheckError, check_type, Foo(), ShadowedProtocol).match(
+            "should accept variable positional arguments but doesn't"
+        )
+
+    def test_gradual_signature_quoted_deferred_any(self) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, *args: '"Any"', **kwargs: "'Any'") -> None:
+                pass
+
+        class Foo:
+            def meth(self, x: int) -> None:
+                pass
+
+        check_type(Foo(), MyProtocol)
+
+    def test_gradual_signature_does_not_run_properties(self) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, *args: "LookupSpy.Any", **kwargs: "LookupSpy.Any") -> None:
+                pass
+
+        class Foo:
+            def meth(self, x: int) -> None:
+                pass
+
+        lookups = _LookupMeta.lookups
+        pytest.raises(TypeCheckError, check_type, Foo(), MyProtocol)
+        assert _LookupMeta.lookups == lookups
+
+    def test_gradual_signature_keyword_only_argument_filled_by_name(self) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, *args: Any, mode: str, **kwargs: Any) -> None:
+                pass
+
+        class Foo:
+            def meth(self, mode: str) -> None:
+                pass
+
+        class Bar:
+            def meth(self, *args: Any, mode: str) -> None:
+                pass
+
+        class Baz:
+            def meth(self, mode: str, *args: Any) -> None:
+                pass
+
+        check_type(Foo(), MyProtocol)
+        check_type(Bar(), MyProtocol)
+        pytest.raises(TypeCheckError, check_type, Baz(), MyProtocol).match(
+            "conflicts with a keyword-only argument in the protocol"
+        )
+
+    def test_gradual_signature_annotation_equal_to_any(self) -> None:
+        class PayloadMeta(type):
+            def __eq__(cls, other: object) -> bool:
+                return cls is other or other is Any
+
+            __hash__ = type.__hash__
+
+        class Payload(metaclass=PayloadMeta):
+            pass
+
+        class MyProtocol(Protocol):
+            def __call__(self, *args: Payload, **kwargs: Any) -> None:
+                pass
+
+        def fixed(event: int) -> None:
+            pass
+
+        pytest.raises(TypeCheckError, check_type, fixed, MyProtocol).match(
+            "should accept variable positional arguments but doesn't"
+        )
+
+    def test_gradual_signature_needs_any(self) -> None:
+        class IntProtocol(Protocol):
+            def meth(self, *args: int, **kwargs: int) -> None:
+                pass
+
+        class ExpressionProtocol(Protocol):
+            def meth(self, *args: "list[Any]", **kwargs: "list[Any]") -> None:
+                pass
+
+        class UnknownNameProtocol(Protocol):
+            def meth(self, *args: "Missing", **kwargs: "Missing") -> None:  # noqa: F821
+                pass
+
+        class UnknownAttributeProtocol(Protocol):
+            def meth(
+                self, *args: "NotTyping.Missing", **kwargs: "NotTyping.Missing"
+            ) -> None:
+                pass
+
+        class Foo:
+            def meth(self, x: int) -> None:
+                pass
+
+        for protocol in (
+            IntProtocol,
+            ExpressionProtocol,
+            UnknownNameProtocol,
+            UnknownAttributeProtocol,
+        ):
+            pytest.raises(TypeCheckError, check_type, Foo(), protocol).match(
+                "should accept variable positional arguments but doesn't"
+            )
 
     def test_missing_kwarg(self) -> None:
         class MyProtocol(Protocol):
