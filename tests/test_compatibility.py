@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import sys
-from collections import Counter
+import types
+import typing
+from collections import Counter, namedtuple
 from collections.abc import (
     Awaitable,
     Callable,
@@ -11,6 +13,7 @@ from collections.abc import (
     KeysView,
     Mapping,
     MutableMapping,
+    Reversible,
     Sequence,
     ValuesView,
 )
@@ -30,15 +33,22 @@ from typing import (
 
 import pytest
 from typing_extensions import (
+    NamedTuple,
     Never,
     NotRequired,
     ReadOnly,
     Required,
     TypeAliasType,
     TypedDict,
+    Unpack,
 )
 
-from typeguard import functions_compatible, is_type_compatible
+from typeguard import (
+    TypeCheckError,
+    check_type,
+    functions_compatible,
+    is_type_compatible,
+)
 
 T = TypeVar("T")
 T_co = TypeVar("T_co", covariant=True)
@@ -488,3 +498,238 @@ def test_typeddict_compatibility_readonly_and_required() -> None:
 
     assert not is_type_compatible(ExplicitRequired, ReadLabel)
     assert not is_type_compatible(EmptyInfo, ExplicitRequired)
+
+
+@pytest.mark.parametrize(
+    "source,target,expected",
+    [
+        (MutableAge, Iterable[int], False),
+        (MutableAge, Iterable[str], True),
+        (MutableAge, Collection[int], False),
+        (MutableAge, Collection[object], True),
+        (MutableAge, Reversible[bytes], False),
+        (MutableAge, Reversible[str], True),
+        (MutableAge, Mapping[int, object], False),
+        (MutableAge, Mapping[str, str], False),
+        (MutableAge, Mapping[str, int], False),
+        (UserInfo, Mapping[str, str | int], False),
+        (UserInfo, Mapping[str, int], False),
+        (GenericItem[str], Mapping[str, str], False),
+        (GenericItem[int], Mapping[str, str], False),
+        (ExtraStrings, Mapping[str, str], True),
+        (ExtraStrings, Mapping[str, int], False),
+        (EmptyInfo, Mapping[str, int], False),
+        (EmptyInfo, Mapping[str, object], True),
+        (ClosedInfo, Mapping[str, int], True),
+        (ClosedPerson, Mapping[str, int], True),
+        (ClosedPerson, Mapping[str, str], False),
+        (ClosedPerson, Mapping[object, object], False),
+        (ClosedPerson, Mapping[str | int, object], False),
+        (ClosedPerson, Collection[object], True),
+        (GenericExtra[str], Mapping[str, str], True),
+        (GenericExtra[int], Mapping[str, str], False),
+        (DeferredExtra, Mapping[str, str], True),
+        (NoValues, Mapping[str, int], True),
+        (UserInfo, Iterable, True),
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True])
+def test_typeddict_compatible_with_collections(
+    source: Any, target: Any, expected: bool, strict: bool
+) -> None:
+    assert is_type_compatible(source, target, strict=strict) is expected
+
+
+def _produce_age() -> RequiredAge:
+    raise AssertionError("producer should not run")
+
+
+def _consume_ints(values: Mapping[str, int]) -> None:
+    raise AssertionError("consumer should not run")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_open_typeddict_pipeline(strict: bool) -> None:
+    # A structural subtype may carry other, non-integer fields.
+    assert is_type_compatible(UserInfo, RequiredAge, strict=strict)
+    assert not functions_compatible(_produce_age, _consume_ints, strict=strict)
+
+
+def test_typed_extra_items_and_fields() -> None:
+    class LabelsWithAge(TypedDict, extra_items=ReadOnly[str]):
+        age: NotRequired[int]
+
+    assert is_type_compatible(LabelsWithAge, Mapping[str, str | int])
+    assert not is_type_compatible(LabelsWithAge, Mapping[str, str])
+    assert not is_type_compatible(LabelsWithAge, Mapping[str, int])
+
+
+def test_mapping_inherited_item_types() -> None:
+    class Employee(ClosedPerson):
+        pass
+
+    class Named(GenericExtra[str]):
+        pass
+
+    class Scores(GenericExtra[T], Generic[T]):
+        pass
+
+    class Numbers(Scores[int]):
+        pass
+
+    class NoExtras(ExtraNames, closed=True):
+        pass
+
+    class Open(TypedDict, closed=False):
+        age: int
+
+    assert is_type_compatible(Employee, Mapping[str, int])
+    assert not is_type_compatible(Employee, Mapping[str, str])
+    assert is_type_compatible(Named, Mapping[str, str])
+    assert not is_type_compatible(Named, Mapping[str, int])
+    assert is_type_compatible(Numbers, Mapping[str, int])
+    assert not is_type_compatible(Numbers, Mapping[str, str])
+    assert is_type_compatible(NoExtras, Mapping[str, int])
+    assert not is_type_compatible(Open, Mapping[str, int])
+
+
+def test_mapping_unconstrained_values() -> None:
+    class Record(TypedDict):
+        item: UnknownFieldType  # noqa: F821
+
+    assert is_type_compatible(Record, Mapping[str, object])
+    assert is_type_compatible(Record, Mapping[str, Any])
+    assert not is_type_compatible(Record, Mapping[int, object])
+
+
+class Point(NamedTuple):
+    x: int
+    y: str
+
+
+class PointSubclass(Point):
+    pass
+
+
+class EmptyPoint(NamedTuple):
+    pass
+
+
+class GenericRecord(NamedTuple, Generic[T]):
+    value: T
+    label: str
+
+
+PlainRecord = namedtuple("PlainRecord", "first second")  # noqa: PYI024
+
+
+@pytest.mark.parametrize(
+    "source,target,expected",
+    [
+        (Point, tuple[int, str], True),
+        (Point, tuple[str, int], False),
+        (Point, tuple[int], False),
+        (Point, tuple[()], False),
+        (Point, tuple[int, ...], False),
+        (Point, tuple[int | str, ...], True),
+        (Point, Iterable[str], False),
+        (Point, Iterable[int | str], True),
+        (Point, Sequence[object], True),
+        (Point, Collection[int], False),
+        (Point, Point, True),
+        (PointSubclass, Point, True),
+        (PointSubclass, tuple[str, str], False),
+        (PointSubclass, tuple[int, str], True),
+        (Point, tuple, True),
+        (EmptyPoint, tuple[()], True),
+        (EmptyPoint, tuple[int, ...], True),
+        (EmptyPoint, tuple[int], False),
+        (GenericRecord[int], tuple[int, str], True),
+        (GenericRecord[int], tuple[str, str], False),
+        (GenericRecord[bytes], Iterable[str], False),
+        (GenericRecord[str], Iterable[str], True),
+        (PlainRecord, tuple[int, int], True),
+        (PlainRecord, tuple[int], False),
+        (GenericRecord, GenericRecord[str], True),
+    ],
+)
+def test_named_tuple_compatible_with_tuples_and_sequences(
+    source: Any, target: Any, expected: bool
+) -> None:
+    assert is_type_compatible(source, target) is expected
+
+
+def test_named_tuple_subclass_annotations() -> None:
+    class ExtendedPoint(Point):
+        metadata: UnknownMetadata  # noqa: F821
+
+    assert is_type_compatible(ExtendedPoint, tuple[int, str])
+    assert not is_type_compatible(ExtendedPoint, tuple[str, int])
+    assert is_type_compatible(ExtendedPoint, Sequence[int | str])
+
+    class WithMetadata(GenericRecord[int]):
+        metadata: UnknownMetadata  # noqa: F821
+
+    assert is_type_compatible(WithMetadata, tuple[int, str])
+    assert not is_type_compatible(WithMetadata, tuple[str, str])
+
+
+def test_named_tuple_local_field_type() -> None:
+    class Local:
+        pass
+
+    class Record(NamedTuple):
+        field: Local
+
+    class Actual(TypedDict):
+        record: Record
+
+    class Expected(TypedDict):
+        record: ReadOnly[tuple[Local]]
+
+    class Wrong(TypedDict):
+        record: ReadOnly[tuple[str]]
+
+    check_type(Actual, type[Expected])
+    with pytest.raises(TypeCheckError):
+        check_type(Actual, type[Wrong])
+
+
+def test_named_tuple_empty_target() -> None:
+    class Single(NamedTuple):
+        field: int
+
+    # Exercise the older spelling even on Pythons that normalize it.
+    for target in (typing.Tuple[()], tuple[()], types.GenericAlias(tuple, ((),))):
+        assert is_type_compatible(EmptyPoint, target)
+        assert not is_type_compatible(Single, target)
+
+
+def test_named_tuple_unpacked_target() -> None:
+    assert is_type_compatible(Point, tuple[Unpack[tuple[int, str]]])
+    assert not is_type_compatible(Point, tuple[Unpack[tuple[str, int]]])
+    assert is_type_compatible(Point, tuple[Unpack[tuple[int, ...]], str])
+    assert is_type_compatible(Point, tuple[int, Unpack[tuple[str, ...]]])
+    assert is_type_compatible(Point, tuple[int, Unpack[tuple[bytes, ...]], str])
+    assert not is_type_compatible(Point, tuple[Unpack[tuple[bytes, ...]], str])
+    assert not is_type_compatible(Point, tuple[int, int, Unpack[tuple[int, ...]], str])
+    with pytest.raises(TypeError, match="multiple variadic"):
+        is_type_compatible(
+            Point, tuple[Unpack[tuple[int, ...]], Unpack[tuple[str, ...]]]
+        )
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 695")
+def test_named_tuple_recursive_target() -> None:
+    from .dummymodule_py312 import RecursivePack
+
+    with pytest.raises(TypeError, match="recursive type alias"):
+        is_type_compatible(Point, tuple[Unpack[RecursivePack]])
+
+
+def test_named_tuple_compatibility_unresolved() -> None:
+    class UnresolvedRecord(NamedTuple):
+        value: UndefinedValue  # noqa: F821
+
+    with pytest.raises(TypeError, match="expected a resolved type annotation"):
+        is_type_compatible(UnresolvedRecord, tuple[int])
