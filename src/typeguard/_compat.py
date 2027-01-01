@@ -263,41 +263,64 @@ class _TypeComparison:
             self.compare(want, actual) for actual, want in zip(params, expected)
         )
 
-    def _tuple_args(self, source: tuple[Any, ...], target: tuple[Any, ...]) -> bool:
-        if len(target) == 2 and target[1] is Ellipsis:
-            return all(
-                self.compare(item, target[0]) for item in source if item is not Ellipsis
-            )
-
-        return len(source) == len(target) and all(
-            actual is not Ellipsis and self.compare(actual, want)
-            for actual, want in zip(source, target)
-        )
-
     @staticmethod
-    def _named_tuple_target(expected: tuple[Any, ...], size: int) -> tuple[Any, ...]:
-        """Match an unpacked target against the known length of a named tuple."""
+    def _tuple_fields(args: tuple[Any, ...]) -> tuple[tuple[Any, ...], int | None]:
+        """Flatten fixed unpacks and locate the optional variadic field."""
         # Python 3.10 represents typing.Tuple[()] with one empty argument.
-        if expected == ((),):
-            return ()
-        if len(expected) == 2 and expected[1] is Ellipsis:
-            return expected
+        if args == ((),):
+            return (), None
+        if len(args) == 2 and args[1] is Ellipsis:
+            return args[:1], 0
 
         try:
-            expanded = list(_iter_unpacked_args(expected))
+            expanded = list(_iter_unpacked_args(args))
         except TypeCheckError as exc:
             raise TypeError(str(exc)) from exc
 
-        fields = [hint for hint, _ in expanded]
+        fields = tuple(hint for hint, _ in expanded)
         packs = [i for i, (_, variadic) in enumerate(expanded) if variadic]
         if len(packs) > 1:
             raise TypeError("cannot bind multiple variadic tuple packs")
-        if packs:
-            index = packs[0]
-            count = max(0, size - len(fields) + 1)
-            fields[index : index + 1] = [fields[index]] * count
+        return fields, packs[0] if packs else None
 
-        return tuple(fields)
+    def _tuple_args(self, source: tuple[Any, ...], target: tuple[Any, ...]) -> bool:
+        source, src_pack = self._tuple_fields(source)
+        target, dst_pack = self._tuple_fields(target)
+        if dst_pack == 0 and len(target) == 1:
+            return all(self.compare(item, target[0]) for item in source)
+        if src_pack is not None and dst_pack is None:
+            return False
+
+        # The target has len(target) - 1 fixed fields if it has a pack.
+        # Once the source pack is longer, it overlaps the target pack and
+        # additional items only repeat comparisons already made.
+        for count in range(1 if src_pack is None else len(target) + 1):
+            actual = source
+            if src_pack is not None:
+                actual = (
+                    source[:src_pack]
+                    + (source[src_pack],) * count
+                    + source[src_pack + 1 :]
+                )
+
+            expected = target
+            if dst_pack is not None:
+                size = len(actual) - len(target) + 1
+                if size < 0:
+                    return False
+
+                expected = (
+                    target[:dst_pack]
+                    + (target[dst_pack],) * size
+                    + target[dst_pack + 1 :]
+                )
+
+            if len(actual) != len(expected) or not all(
+                self.compare(item, want) for item, want in zip(actual, expected)
+            ):
+                return False
+
+        return True
 
     def _compare_named_tuple(
         self, source: Any, dest: Any, expected: tuple[Any, ...]
@@ -338,9 +361,7 @@ class _TypeComparison:
             for name in getattr(cls, "_fields", ())
         )
         if dest is tuple:
-            return self._tuple_args(
-                fields, self._named_tuple_target(expected, len(fields))
-            )
+            return self._tuple_args(fields, expected)
         return len(expected) == 1 and all(
             self.compare(field, expected[0]) for field in fields
         )

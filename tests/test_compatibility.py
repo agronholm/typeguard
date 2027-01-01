@@ -705,18 +705,41 @@ def test_named_tuple_empty_target() -> None:
         assert not is_type_compatible(Single, target)
 
 
-def test_named_tuple_unpacked_target() -> None:
-    assert is_type_compatible(Point, tuple[Unpack[tuple[int, str]]])
-    assert not is_type_compatible(Point, tuple[Unpack[tuple[str, int]]])
-    assert is_type_compatible(Point, tuple[Unpack[tuple[int, ...]], str])
-    assert is_type_compatible(Point, tuple[int, Unpack[tuple[str, ...]]])
-    assert is_type_compatible(Point, tuple[int, Unpack[tuple[bytes, ...]], str])
-    assert not is_type_compatible(Point, tuple[Unpack[tuple[bytes, ...]], str])
-    assert not is_type_compatible(Point, tuple[int, int, Unpack[tuple[int, ...]], str])
+@pytest.mark.parametrize("source", [Point, tuple[int, str]])
+def test_tuple_unpacked_target(source: Any) -> None:
+    assert is_type_compatible(source, tuple[Unpack[tuple[int, str]]])
+    assert not is_type_compatible(source, tuple[Unpack[tuple[str, int]]])
+    assert is_type_compatible(source, tuple[Unpack[tuple[int, ...]], str])
+    assert is_type_compatible(source, tuple[int, Unpack[tuple[str, ...]]])
+    assert is_type_compatible(source, tuple[int, Unpack[tuple[bytes, ...]], str])
+    assert not is_type_compatible(source, tuple[Unpack[tuple[bytes, ...]], str])
+    assert not is_type_compatible(source, tuple[int, int, Unpack[tuple[int, ...]], str])
     with pytest.raises(TypeError, match="multiple variadic"):
         is_type_compatible(
-            Point, tuple[Unpack[tuple[int, ...]], Unpack[tuple[str, ...]]]
+            source, tuple[Unpack[tuple[int, ...]], Unpack[tuple[str, ...]]]
         )
+
+
+def test_tuple_unpacked_source() -> None:
+    pair = tuple[Unpack[tuple[int, str]]]
+    assert is_type_compatible(pair, tuple[int, str])
+    assert not is_type_compatible(pair, tuple[str, int])
+    assert is_type_compatible(pair, Sequence[int | str])
+    assert not is_type_compatible(pair, Sequence[str])
+
+
+def test_tuple_variadic_source() -> None:
+    rows = tuple[Unpack[tuple[int, ...]], str]
+    assert is_type_compatible(rows, tuple[int | str, ...])
+    assert not is_type_compatible(rows, tuple[int, str])
+    assert not is_type_compatible(rows, tuple[Unpack[tuple[str, ...]], str])
+    assert is_type_compatible(tuple[int, ...], tuple[Unpack[tuple[int, ...]]])
+
+    # Only a single leading int puts the str in the second position.
+    assert not is_type_compatible(
+        tuple[Unpack[tuple[int, ...]], str, int],
+        tuple[int | str, int, Unpack[tuple[int | str, ...]]],
+    )
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 695")
