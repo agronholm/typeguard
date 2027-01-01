@@ -147,6 +147,13 @@ including the rules for closed dictionaries and typed extra items. A read-only
 field accepts a more specific value type. A mutable field must allow reading
 and writing, so its value types must be compatible in both directions.
 
+When comparing a ``TypedDict`` with an iterable or collection, the elements
+are its string keys. For a ``Mapping``, the key type is invariant and the
+value type must cover all declared fields and any extra items. For example,
+a closed ``TypedDict`` containing only integers is compatible with
+``Mapping[str, int]``. An open one may contain additional values of any
+type and is compatible with ``Mapping[str, object]`` instead.
+
 For a pipeline, :func:`functions_compatible` checks whether a consumer can
 take its producer's result as its only positional argument::
 
