@@ -284,7 +284,7 @@ class _TypeComparison:
             return expected
 
         try:
-            expanded = list(_iter_callable_args(list(expected)))
+            expanded = list(_iter_unpacked_args(expected))
         except TypeCheckError as exc:
             raise TypeError(str(exc)) from exc
 
