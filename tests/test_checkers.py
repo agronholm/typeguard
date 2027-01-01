@@ -3,7 +3,7 @@ import re
 import sys
 import tempfile
 import types
-from collections import deque
+from collections import deque, namedtuple
 from contextlib import nullcontext
 from contextvars import copy_context
 from datetime import timedelta
@@ -2817,6 +2817,41 @@ class TestTypevar:
         pytest.raises(TypeCheckError, check_type, 2.5, TIntStr).match(
             r"float does not match any of the constraints \(int, str\)"
         )
+
+
+class TestAnyNamedTuple:
+    class Point(NamedTuple):
+        x: int
+
+    Pair = namedtuple("Pair", "a b")  # noqa: PYI024
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(Point(1), id="class"),
+            pytest.param(Pair(1, 2), id="factory"),
+        ],
+    )
+    def test_match(self, value: Any) -> None:
+        check_type(value, NamedTuple)
+        check_type(type(value), Type[NamedTuple])
+
+    @pytest.mark.parametrize(
+        "value",
+        [pytest.param(1, id="int"), pytest.param((1, 2), id="plain_tuple")],
+    )
+    def test_mismatch(self, value: Any) -> None:
+        with pytest.raises(TypeCheckError, match="is not a named tuple$"):
+            check_type(value, NamedTuple)
+
+        with pytest.raises(TypeCheckError, match="is not a named tuple class"):
+            check_type(type(value), Type[NamedTuple])
+
+    def test_generic_class(self) -> None:
+        class Box(namedtuple("Box", "a"), Generic[TypeVar("T")]):  # noqa: PYI024
+            pass
+
+        check_type(Box[int], Type[NamedTuple])
 
 
 class TestNewType:

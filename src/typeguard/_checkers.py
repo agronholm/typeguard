@@ -41,6 +41,7 @@ from typing import (
     KeysView,
     List,
     Match,
+    NamedTuple,
     NewType,
     OrderedDict,
     Pattern,
@@ -1122,6 +1123,12 @@ def _check_class_member(  # noqa: C901
         check_protocol(value, expected_class, (), memo, subclass_check=True)
     elif isinstance(expected_class, TypeVar):
         check_typevar(value, expected_class, (), memo, subclass_check=True)
+    elif expected_class in (NamedTuple, typing_extensions.NamedTuple):
+        if isinstance(value, generic_alias_types):
+            value = get_origin(value)
+
+        if not _is_named_tuple_class(value):
+            raise TypeCheckError("is not a named tuple class")
     elif is_typeddict(get_origin(expected_class) or expected_class):
         # Share the field, mutability and extra item rules with is_type_compatible().
         # issubclass() does not support TypedDict as its second argument.
@@ -1199,6 +1206,21 @@ def _check_io_class(value: Any, expected_class: Any) -> None:
             raise TypeCheckError("is not a binary I/O class")
     elif not issubclass(value, IOBase):
         raise TypeCheckError("is not an I/O class")
+
+
+def _is_named_tuple_class(cls: type) -> bool:
+    return issubclass(cls, tuple) and hasattr(cls, "_fields")
+
+
+def check_any_named_tuple(
+    value: Any,
+    origin_type: Any,
+    args: tuple[Any, ...],
+    memo: TypeCheckMemo,
+) -> None:
+    # "NamedTuple" stands for any named tuple, made with NamedTuple or namedtuple()
+    if not _is_named_tuple_class(type(value)):
+        raise TypeCheckError("is not a named tuple")
 
 
 def check_newtype(
@@ -2360,6 +2382,8 @@ origin_type_checkers: dict[
     # It's best to err on the safe side and just always specify these.
     typing_extensions.Literal: check_literal,
     typing_extensions.LiteralString: check_literal_string,
+    NamedTuple: check_any_named_tuple,
+    typing_extensions.NamedTuple: check_any_named_tuple,
     typing_extensions.Never: check_never,
     typing_extensions.Self: check_self,
     typing_extensions.TypeGuard: check_typeguard,
