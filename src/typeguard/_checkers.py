@@ -1490,11 +1490,9 @@ def check_signature_compatible(  # noqa: C901
     ):
         subject_type = protocol_type
 
-    if protocol_type == "instance" and subject_type != "instance":
-        raise TypeCheckError(
-            f"should be an instance method but it's a {subject_type} method"
-        )
-    elif protocol_type != "instance" and subject_type == "instance":
+    # A static or class method can implement an instance method: it is called the
+    # same way through the instance
+    if protocol_type != "instance" and subject_type == "instance":
         raise TypeCheckError(
             f"should be a {protocol_type} method but it's an instance method"
         )

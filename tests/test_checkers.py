@@ -4612,6 +4612,30 @@ class TestProtocol:
             f"mandatory keyword-only arguments not present in the protocol: x"
         )
 
+    @pytest.mark.parametrize("decorator", [staticmethod, classmethod])
+    def test_instance_method_implemented_without_instance(
+        self, decorator: type
+    ) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, x: int) -> None:
+                pass
+
+        class Foo:
+            if decorator is staticmethod:
+
+                @staticmethod
+                def meth(x: int) -> None:
+                    pass
+
+            else:
+
+                @classmethod
+                def meth(cls, x: int) -> None:
+                    pass
+
+        check_type(Foo(), MyProtocol)
+        check_type(Foo, type[MyProtocol])
+
     def test_instance_staticmethod_mismatch(self) -> None:
         class MyProtocol(Protocol):
             @staticmethod
