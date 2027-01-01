@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sys
+import types
+import typing
 from collections import Counter, namedtuple
 from collections.abc import (
     Awaitable,
@@ -37,9 +39,15 @@ from typing_extensions import (
     Required,
     TypeAliasType,
     TypedDict,
+    Unpack,
 )
 
-from typeguard import functions_compatible, is_type_compatible
+from typeguard import (
+    TypeCheckError,
+    check_type,
+    functions_compatible,
+    is_type_compatible,
+)
 
 T = TypeVar("T")
 T_co = TypeVar("T_co", covariant=True)
@@ -546,6 +554,74 @@ def test_named_tuple_compatible_with_tuples_and_sequences(
     source: Any, target: Any, expected: bool
 ) -> None:
     assert is_type_compatible(source, target) is expected
+
+
+def test_named_tuple_subclass_annotations() -> None:
+    class ExtendedPoint(Point):
+        metadata: UnknownMetadata  # noqa: F821
+
+    assert is_type_compatible(ExtendedPoint, tuple[int, str])
+    assert not is_type_compatible(ExtendedPoint, tuple[str, int])
+    assert is_type_compatible(ExtendedPoint, Sequence[int | str])
+
+    class WithMetadata(GenericRecord[int]):
+        metadata: UnknownMetadata  # noqa: F821
+
+    assert is_type_compatible(WithMetadata, tuple[int, str])
+    assert not is_type_compatible(WithMetadata, tuple[str, str])
+
+
+def test_named_tuple_local_field_type() -> None:
+    class Local:
+        pass
+
+    class Record(NamedTuple):
+        field: Local
+
+    class Actual(TypedDict):
+        record: Record
+
+    class Expected(TypedDict):
+        record: ReadOnly[tuple[Local]]
+
+    class Wrong(TypedDict):
+        record: ReadOnly[tuple[str]]
+
+    check_type(Actual, type[Expected])
+    with pytest.raises(TypeCheckError):
+        check_type(Actual, type[Wrong])
+
+
+def test_named_tuple_empty_target() -> None:
+    class Single(NamedTuple):
+        field: int
+
+    # Exercise the older spelling even on Pythons that normalize it.
+    for target in (typing.Tuple[()], tuple[()], types.GenericAlias(tuple, ((),))):
+        assert is_type_compatible(EmptyPoint, target)
+        assert not is_type_compatible(Single, target)
+
+
+def test_named_tuple_unpacked_target() -> None:
+    assert is_type_compatible(Point, tuple[Unpack[tuple[int, str]]])
+    assert not is_type_compatible(Point, tuple[Unpack[tuple[str, int]]])
+    assert is_type_compatible(Point, tuple[Unpack[tuple[int, ...]], str])
+    assert is_type_compatible(Point, tuple[int, Unpack[tuple[str, ...]]])
+    assert is_type_compatible(Point, tuple[int, Unpack[tuple[bytes, ...]], str])
+    assert not is_type_compatible(Point, tuple[Unpack[tuple[bytes, ...]], str])
+    assert not is_type_compatible(Point, tuple[int, int, Unpack[tuple[int, ...]], str])
+    with pytest.raises(TypeError, match="multiple variadic"):
+        is_type_compatible(
+            Point, tuple[Unpack[tuple[int, ...]], Unpack[tuple[str, ...]]]
+        )
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 695")
+def test_named_tuple_recursive_target() -> None:
+    from .dummymodule_py312 import RecursivePack
+
+    with pytest.raises(TypeError, match="recursive type alias"):
+        is_type_compatible(Point, tuple[Unpack[RecursivePack]])
 
 
 def test_named_tuple_compatibility_unresolved() -> None:
