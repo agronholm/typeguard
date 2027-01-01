@@ -3379,6 +3379,15 @@ class TestIOClass:
             check_type(cls, annotation)
 
 
+# Names that deferred protocol annotations resolve to, as in a module written with
+# "from typing import Any as Wildcard"
+Wildcard = Any
+
+
+class NotTyping:
+    Any = int
+
+
 class TestProtocol:
     @pytest.mark.parametrize(
         "subject",
@@ -4673,6 +4682,79 @@ class TestProtocol:
             f"{MyProtocol.__qualname__} protocol because its 'meth' method has too "
             f"few positional arguments"
         )
+
+    def test_gradual_signature_positional_only_argument(self) -> None:
+        class MyProtocol(Protocol):
+            def __call__(self, x: int, /, *args: Any, **kwargs: Any) -> None:
+                pass
+
+        def callback(number: int) -> None:
+            pass
+
+        check_type(callback, MyProtocol)
+
+    def test_gradual_signature_keyword_only_argument_named_like_fixed(self) -> None:
+        class MyProtocol(Protocol):
+            def __call__(self, x: int, *args: Any, **kwargs: Any) -> None:
+                pass
+
+        def callback(*args: Any, x: int) -> None:
+            pass
+
+        pytest.raises(TypeCheckError, check_type, callback, MyProtocol).match(
+            "has mandatory keyword-only arguments not present in the protocol: x"
+        )
+
+    def test_gradual_signature_resolves_deferred_any(self) -> None:
+        class AliasProtocol(Protocol):
+            def meth(self, *args: "Wildcard", **kwargs: "Wildcard") -> None:
+                pass
+
+        class ShadowedProtocol(Protocol):
+            def meth(self, *args: "NotTyping.Any", **kwargs: "NotTyping.Any") -> None:
+                pass
+
+        class Foo:
+            def meth(self, x: int) -> None:
+                pass
+
+        check_type(Foo(), AliasProtocol)
+        pytest.raises(TypeCheckError, check_type, Foo(), ShadowedProtocol).match(
+            "should accept variable positional arguments but doesn't"
+        )
+
+    def test_gradual_signature_needs_any(self) -> None:
+        class IntProtocol(Protocol):
+            def meth(self, *args: int, **kwargs: int) -> None:
+                pass
+
+        class ExpressionProtocol(Protocol):
+            def meth(self, *args: "list[Any]", **kwargs: "list[Any]") -> None:
+                pass
+
+        class UnknownNameProtocol(Protocol):
+            def meth(self, *args: "Missing", **kwargs: "Missing") -> None:  # noqa: F821
+                pass
+
+        class UnknownAttributeProtocol(Protocol):
+            def meth(
+                self, *args: "NotTyping.Missing", **kwargs: "NotTyping.Missing"
+            ) -> None:
+                pass
+
+        class Foo:
+            def meth(self, x: int) -> None:
+                pass
+
+        for protocol in (
+            IntProtocol,
+            ExpressionProtocol,
+            UnknownNameProtocol,
+            UnknownAttributeProtocol,
+        ):
+            pytest.raises(TypeCheckError, check_type, Foo(), protocol).match(
+                "should accept variable positional arguments but doesn't"
+            )
 
     def test_missing_kwarg(self) -> None:
         class MyProtocol(Protocol):
