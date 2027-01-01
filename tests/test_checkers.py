@@ -4636,6 +4636,86 @@ class TestProtocol:
         check_type(Foo(), MyProtocol)
         check_type(Foo, type[MyProtocol])
 
+    def test_protocol_class_receiver_keyword(self) -> None:
+        class Maker(Protocol):
+            def make(self, *, cls: type) -> object:
+                pass
+
+        class Conflict:
+            @classmethod
+            def make(cls, **kwargs):
+                return kwargs
+
+        class Compatible:
+            @classmethod
+            def make(cls, /, **kwargs):
+                return kwargs
+
+        with pytest.raises(TypeError):
+            Conflict().make(cls=int)
+
+        assert Compatible().make(cls=int) == {"cls": int}
+        with pytest.raises(TypeCheckError, match="multiple values for argument 'cls'"):
+            check_type(Conflict(), Maker)
+        with pytest.raises(TypeCheckError, match="multiple values for argument 'cls'"):
+            check_type(Conflict, type[Maker])
+
+        check_type(Compatible(), Maker)
+        check_type(Compatible, type[Maker])
+
+    def test_protocol_receiver_positional_or_keyword(self) -> None:
+        class Maker(Protocol):
+            def make(self, cls: type) -> object:
+                pass
+
+        class Conflict:
+            @classmethod
+            def make(cls, *args, **kwargs):
+                pass
+
+        with pytest.raises(TypeCheckError, match="multiple values for argument 'cls'"):
+            check_type(Conflict(), Maker)
+
+    def test_protocol_class_receiver_not_a_keyword(self) -> None:
+        class Maker(Protocol):
+            def make(self, cls: type, /) -> object:
+                pass
+
+        class Compatible:
+            @classmethod
+            def make(cls, *args, **kwargs):
+                return args
+
+        check_type(Compatible(), Maker)
+        check_type(Compatible, type[Maker])
+
+    def test_protocol_static_varargs_keyword_collision(self) -> None:
+        class Sink(Protocol):
+            def send(self, *args, **kwargs):
+                pass
+
+        class Conflict:
+            @staticmethod
+            def send(value=0, *args, **kwargs):
+                pass
+
+        class Compatible:
+            @staticmethod
+            def send(value=0, /, *args, **kwargs):
+                pass
+
+        with pytest.raises(TypeError):
+            Conflict().send(1, value=2)
+
+        with pytest.raises(TypeCheckError, match="multiple values for argument"):
+            check_type(Conflict(), Sink)
+        with pytest.raises(TypeCheckError, match="multiple values for argument"):
+            check_type(Conflict, type[Sink])
+
+        Compatible().send(1, value=2)
+        check_type(Compatible(), Sink)
+        check_type(Compatible, type[Sink])
+
     def test_instance_staticmethod_mismatch(self) -> None:
         class MyProtocol(Protocol):
             @staticmethod
