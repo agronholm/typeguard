@@ -1488,11 +1488,9 @@ def check_signature_compatible(  # noqa: C901
     ):
         subject_type = protocol_type
 
-    if protocol_type == "instance" and subject_type != "instance":
-        raise TypeCheckError(
-            f"should be an instance method but it's a {subject_type} method"
-        )
-    elif protocol_type != "instance" and subject_type == "instance":
+    # A static or class method can implement an instance method: it is called the
+    # same way through the instance
+    if protocol_type != "instance" and subject_type == "instance":
         raise TypeCheckError(
             f"should be a {protocol_type} method but it's an instance method"
         )
@@ -1535,8 +1533,12 @@ def check_signature_compatible(  # noqa: C901
     ]
 
     # Remove the "self" parameters from instance methods before matching arguments.
+    bound_name = None
     if protocol_type == "instance" and protocol_args:
-        protocol_args.pop(0)
+        receiver = protocol_args.pop(0)
+        if receiver.kind is Parameter.POSITIONAL_OR_KEYWORD:
+            bound_name = receiver.name
+
     if takes_self and subject_type == "instance" and subject_args:
         subject_args.pop(0)
 
@@ -1550,6 +1552,40 @@ def check_signature_compatible(  # noqa: C901
         for param in subject_sig.parameters.values()
         if param.kind is Parameter.KEYWORD_ONLY
     }
+    if (
+        protocol_type == "instance"
+        and subject_type != "instance"
+        and subject_has_varkwargs
+    ):
+        # Some parameters can already have a value when **kwargs supplies
+        # their name. A bound class method hides its receiver from signature().
+        occupied: list[Parameter] = []
+        if subject_type == "class" and inspect.ismethod(subject_attr):
+            unbound = inspect.signature(subject_attr.__func__, **opts)
+            occupied.append(next(iter(unbound.parameters.values())))
+
+        if expected_varargs and protocol_has_varkwargs:
+            occupied.extend(subject_args[len(protocol_args) :])
+
+        for param in occupied:
+            if (
+                param.kind is not Parameter.POSITIONAL_OR_KEYWORD
+                or param.name == bound_name
+            ):
+                continue
+
+            if (
+                protocol_has_varkwargs
+                or param.name in protocol_kwonlyargs
+                or any(
+                    p.name == param.name and p.kind is Parameter.POSITIONAL_OR_KEYWORD
+                    for p in protocol_args
+                )
+            ):
+                raise TypeCheckError(
+                    f"can receive multiple values for argument {param.name!r}"
+                )
+
     for index, subject_arg in enumerate(subject_args):
         if (
             subject_arg.kind is Parameter.POSITIONAL_OR_KEYWORD
