@@ -1001,6 +1001,15 @@ class TestNotImplemented:
         money += Money(2)
         assert money.amount == 3
 
+    def test_rdivmod(self):
+        @typechecked
+        class Money:
+            def __rdivmod__(self, other: object) -> tuple[int, int]:
+                return NotImplemented
+
+        with pytest.raises(TypeError, match="unsupported operand type"):
+            divmod(1, Money())
+
     def test_other_method(self):
         @typechecked
         class Money:
