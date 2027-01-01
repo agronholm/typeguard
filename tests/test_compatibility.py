@@ -11,6 +11,7 @@ from collections.abc import (
     KeysView,
     Mapping,
     MutableMapping,
+    Reversible,
     Sequence,
     ValuesView,
 )
@@ -488,3 +489,105 @@ def test_typeddict_compatibility_readonly_and_required() -> None:
 
     assert not is_type_compatible(ExplicitRequired, ReadLabel)
     assert not is_type_compatible(EmptyInfo, ExplicitRequired)
+
+
+@pytest.mark.parametrize(
+    "source,target,expected",
+    [
+        (MutableAge, Iterable[int], False),
+        (MutableAge, Iterable[str], True),
+        (MutableAge, Collection[int], False),
+        (MutableAge, Collection[object], True),
+        (MutableAge, Reversible[bytes], False),
+        (MutableAge, Reversible[str], True),
+        (MutableAge, Mapping[int, object], False),
+        (MutableAge, Mapping[str, str], False),
+        (MutableAge, Mapping[str, int], False),
+        (UserInfo, Mapping[str, str | int], False),
+        (UserInfo, Mapping[str, int], False),
+        (GenericItem[str], Mapping[str, str], False),
+        (GenericItem[int], Mapping[str, str], False),
+        (ExtraStrings, Mapping[str, str], True),
+        (ExtraStrings, Mapping[str, int], False),
+        (EmptyInfo, Mapping[str, int], False),
+        (EmptyInfo, Mapping[str, object], True),
+        (ClosedInfo, Mapping[str, int], True),
+        (ClosedPerson, Mapping[str, int], True),
+        (ClosedPerson, Mapping[str, str], False),
+        (ClosedPerson, Mapping[object, object], False),
+        (ClosedPerson, Mapping[str | int, object], False),
+        (ClosedPerson, Collection[object], True),
+        (GenericExtra[str], Mapping[str, str], True),
+        (GenericExtra[int], Mapping[str, str], False),
+        (DeferredExtra, Mapping[str, str], True),
+        (NoValues, Mapping[str, int], True),
+        (UserInfo, Iterable, True),
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True])
+def test_typeddict_compatible_with_collections(
+    source: Any, target: Any, expected: bool, strict: bool
+) -> None:
+    assert is_type_compatible(source, target, strict=strict) is expected
+
+
+def _produce_age() -> RequiredAge:
+    raise AssertionError("producer should not run")
+
+
+def _consume_ints(values: Mapping[str, int]) -> None:
+    raise AssertionError("consumer should not run")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_open_typeddict_pipeline(strict: bool) -> None:
+    # A structural subtype may carry other, non-integer fields.
+    assert is_type_compatible(UserInfo, RequiredAge, strict=strict)
+    assert not functions_compatible(_produce_age, _consume_ints, strict=strict)
+
+
+def test_typed_extra_items_and_fields() -> None:
+    class LabelsWithAge(TypedDict, extra_items=ReadOnly[str]):
+        age: NotRequired[int]
+
+    assert is_type_compatible(LabelsWithAge, Mapping[str, str | int])
+    assert not is_type_compatible(LabelsWithAge, Mapping[str, str])
+    assert not is_type_compatible(LabelsWithAge, Mapping[str, int])
+
+
+def test_mapping_inherited_item_types() -> None:
+    class Employee(ClosedPerson):
+        pass
+
+    class Named(GenericExtra[str]):
+        pass
+
+    class Scores(GenericExtra[T], Generic[T]):
+        pass
+
+    class Numbers(Scores[int]):
+        pass
+
+    class NoExtras(ExtraNames, closed=True):
+        pass
+
+    class Open(TypedDict, closed=False):
+        age: int
+
+    assert is_type_compatible(Employee, Mapping[str, int])
+    assert not is_type_compatible(Employee, Mapping[str, str])
+    assert is_type_compatible(Named, Mapping[str, str])
+    assert not is_type_compatible(Named, Mapping[str, int])
+    assert is_type_compatible(Numbers, Mapping[str, int])
+    assert not is_type_compatible(Numbers, Mapping[str, str])
+    assert is_type_compatible(NoExtras, Mapping[str, int])
+    assert not is_type_compatible(Open, Mapping[str, int])
+
+
+def test_mapping_unconstrained_values() -> None:
+    class Record(TypedDict):
+        item: UnknownFieldType  # noqa: F821
+
+    assert is_type_compatible(Record, Mapping[str, object])
+    assert is_type_compatible(Record, Mapping[str, Any])
+    assert not is_type_compatible(Record, Mapping[int, object])

@@ -141,6 +141,9 @@ class _TypedDictItem(typing.NamedTuple):
     readonly: bool
 
 
+_OPEN_ITEMS = _TypedDictItem(object, False, True)
+
+
 def _typeddict_item(
     hint: Any, bindings: dict[Any, Any], required: bool, readonly: bool
 ) -> _TypedDictItem:
@@ -157,6 +160,19 @@ def _typeddict_item(
     return _TypedDictItem(
         _substitute_type_parameters(hint, bindings), required, readonly
     )
+
+
+def _inherited_extra_items(
+    cls: type, bindings: dict[Any, Any], memo: TypeCheckMemo
+) -> _TypedDictItem | None:
+    for base in vars(cls).get("__orig_bases__", ()):
+        if is_typeddict(get_origin(base) or base):
+            parent = _substitute_type_parameters(base, bindings)
+            _, extra = _typeddict_fields(parent, memo)
+            if extra != _OPEN_ITEMS:
+                return extra
+
+    return _OPEN_ITEMS
 
 
 def _typeddict_fields(
@@ -195,10 +211,16 @@ def _typeddict_fields(
 
     # An open TypedDict permits undeclared values of unknown type. A closed
     # one rules them out entirely (including extra_items=Never).
-    if getattr(cls, "__closed__", False):
+    closed = getattr(cls, "__closed__", None)
+    if closed:
         return fields, None
     if extra is NoExtraItems:
-        return fields, _TypedDictItem(object, False, True)
+        # TypedDict records only the options given on this class. Inherit
+        # the parent's policy unless this class explicitly sets closed=False.
+        if closed is None:
+            return fields, _inherited_extra_items(cls, extra_bindings, memo)
+
+        return fields, _OPEN_ITEMS
 
     item = _typeddict_item(extra, extra_bindings, False, False)
     return fields, None if item.hint in _never_types else item
@@ -261,6 +283,24 @@ class _TypeComparison:
             dest is tuple and target is not tuple and target is not typing.Tuple
         ):
             return True
+
+        if is_typeddict(src):
+            # TypedDict keys are always strings.
+            if dest in (abc.Iterable, abc.Collection, abc.Reversible):
+                return len(expected) == 1 and self.compare(str, expected[0])
+            if dest is abc.Mapping and len(expected) == 2:
+                key, value = expected
+                # Mapping keys are invariant, unlike the elements of Iterable.
+                if not (self.compare(str, key) and self.compare(key, str)):
+                    return False
+                if value is object or value is Any:
+                    return True
+
+                # Open TypedDicts can carry additional values of type object.
+                fields, extra = _typeddict_fields(source, self.memo)
+                return (extra is None or self.compare(extra.hint, value)) and all(
+                    self.compare(item.hint, value) for item in fields.values()
+                )
 
         # These concrete sequences have a known item type even when the
         # source has no type arguments.
