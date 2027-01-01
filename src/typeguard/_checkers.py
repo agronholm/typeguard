@@ -1709,7 +1709,11 @@ def check_signature_compatible(  # noqa: C901
 
 
 def _is_any_annotation(annotation: Any, namespace: dict[str, Any]) -> bool:
-    if annotation in (Parameter.empty, Any, typing_extensions.Any):
+    if (
+        annotation is Parameter.empty
+        or annotation is Any
+        or annotation is typing_extensions.Any
+    ):
         return True
 
     # Deferred annotations arrive as strings. Resolve a plain (dotted) name in the

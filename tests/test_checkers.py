@@ -4783,6 +4783,27 @@ class TestProtocol:
             "conflicts with a keyword-only argument in the protocol"
         )
 
+    def test_gradual_signature_annotation_equal_to_any(self) -> None:
+        class PayloadMeta(type):
+            def __eq__(cls, other: object) -> bool:
+                return cls is other or other is Any
+
+            __hash__ = type.__hash__
+
+        class Payload(metaclass=PayloadMeta):
+            pass
+
+        class MyProtocol(Protocol):
+            def __call__(self, *args: Payload, **kwargs: Any) -> None:
+                pass
+
+        def fixed(event: int) -> None:
+            pass
+
+        pytest.raises(TypeCheckError, check_type, fixed, MyProtocol).match(
+            "should accept variable positional arguments but doesn't"
+        )
+
     def test_gradual_signature_needs_any(self) -> None:
         class IntProtocol(Protocol):
             def meth(self, *args: int, **kwargs: int) -> None:
