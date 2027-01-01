@@ -1,9 +1,10 @@
 import ast
 import json
 import sys
-from ast import parse, unparse
+from ast import fix_missing_locations, parse, unparse
 from pathlib import Path
 from textwrap import dedent, indent
+from typing import Any
 from unittest.mock import patch
 
 import coverage
@@ -2601,6 +2602,38 @@ def test_respect_docstring() -> None:
             '''
         ).strip()
     )
+
+
+@pytest.mark.parametrize(
+    "returns, return_check",
+    [
+        pytest.param("None", False, id="returns_none"),
+        pytest.param("int", True, id="returns_int"),
+    ],
+)
+def test_docstring_only_function(returns: str, return_check: bool) -> None:
+    node = parse(
+        dedent(
+            f'''
+            def foo(x: int) -> {returns}:
+                """This is a docstring."""
+            '''
+        )
+    )
+    TypeguardTransformer().visit(node)
+    fix_missing_locations(node)
+    namespace: dict[str, Any] = {}
+    exec(compile(node, "<string>", "exec"), namespace)  # noqa: S102
+
+    assert namespace["foo"].__doc__ == "This is a docstring."
+    with pytest.raises(TypeCheckError, match='argument "x"'):
+        namespace["foo"]("a")
+
+    if return_check:
+        with pytest.raises(TypeCheckError, match="the return value"):
+            namespace["foo"](1)
+    else:
+        assert namespace["foo"](1) is None
 
 
 def test_respect_future_import() -> None:
