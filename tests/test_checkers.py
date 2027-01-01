@@ -894,6 +894,51 @@ class TestUserDictAndMappingProxy:
             ).match("is not an instance of int")
 
 
+class TestUnpackKwargs:
+    @pytest.mark.parametrize(
+        "kwargs, message",
+        [
+            pytest.param({"a": 1}, None, id="match"),
+            pytest.param({"a": 1, "b": "x"}, None, id="optional"),
+            pytest.param(
+                {"a": "x"}, "value of key 'a' of argument .* is not an instance", id="a"
+            ),
+            pytest.param({}, 'is missing required key\\(s\\): "a"', id="missing"),
+            pytest.param(
+                {"a": 1, "c": 2}, 'has unexpected extra key\\(s\\): "c"', id="extra"
+            ),
+        ],
+    )
+    def test_unpack_typed_dict(
+        self, typing_provider: Any, kwargs: dict[str, Any], message: str | None
+    ) -> None:
+        try:
+            NotRequired = typing_provider.NotRequired
+        except AttributeError:
+            pytest.skip(f"'NotRequired' not found in {typing_provider.__name__!r}")
+
+        class Options(typing_provider.TypedDict):
+            a: int
+            b: NotRequired[str]
+
+        @typechecked
+        def func(**kwargs: Unpack[Options]) -> None:
+            pass
+
+        if message is None:
+            func(**kwargs)
+        else:
+            with pytest.raises(TypeCheckError, match=message):
+                func(**kwargs)
+
+    def test_forward_reference(self) -> None:
+        class Options(TypedDict):
+            a: int
+
+        with pytest.raises(TypeCheckError, match="value of key 'a' of dict"):
+            check_type({"a": "x"}, dict[str, Unpack["Options"]])
+
+
 class TestTypedDictClass:
     def test_required_key_cannot_be_optional(self, typing_provider: Any) -> None:
         class Mandatory(typing_provider.TypedDict):
