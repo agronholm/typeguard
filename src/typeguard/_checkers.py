@@ -517,6 +517,39 @@ def _generic_field_bindings(
     return fields, local
 
 
+def _unresolved_typed_dict_field(
+    annotation: ForwardRef, origin_type: Any, memo: TypeCheckMemo
+) -> Any:
+    # Postponed annotations can hide the key qualifier from TypedDict itself.
+    # Recover it without evaluating the unresolved expression a second time.
+    node = ast.parse(annotation.__forward_arg__, mode="eval").body
+    defining_module = annotation.__forward_module__
+    while isinstance(node, ast.Subscript):
+        target = node.value
+        qualifier = None
+        if isinstance(target, ast.Name):
+            qualifier = _resolve_generic_argument(
+                target.id, origin_type, memo, module=defining_module
+            )
+        elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+            module = _resolve_generic_argument(
+                target.value.id, origin_type, memo, module=defining_module
+            )
+            if isinstance(module, types.ModuleType):
+                qualifier = vars(module).get(target.attr)
+
+        if qualifier is Required or qualifier is NotRequired:
+            return qualifier[Any]
+        elif qualifier is ReadOnly:
+            node = node.slice
+        elif qualifier is Annotated and isinstance(node.slice, ast.Tuple):
+            node = node.slice.elts[0]
+        else:
+            break
+
+    return Any
+
+
 def check_typed_dict(  # noqa: C901
     value: Any,
     origin_type: Any,
@@ -598,7 +631,23 @@ def check_typed_dict(  # noqa: C901
         metadata: tuple[Any, ...] = ()
         while True:
             if isinstance(annotation, ForwardRef):
-                annotation = evaluate_forwardref(annotation, memo)
+                # Postponing an explicitly quoted annotation adds a string literal layer.
+                arg = annotation.__forward_arg__
+                if arg.startswith(("'", '"')):
+                    node = ast.parse(arg, mode="eval").body
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                        annotation = ForwardRef(
+                            node.value, module=annotation.__forward_module__
+                        )
+
+                resolved = resolve_forwardref(annotation, memo)
+                if resolved is UNRESOLVED_FORWARDREF:
+                    annotation = _unresolved_typed_dict_field(
+                        annotation, origin_type, memo
+                    )
+                else:
+                    annotation = resolved
+
                 continue
 
             origin = get_origin(annotation)
@@ -1902,13 +1951,15 @@ def check_paramspec(
 UNRESOLVED_FORWARDREF = object()
 
 
-def _resolve_generic_argument(arg: Any, origin_type: Any, memo: TypeCheckMemo) -> Any:
+def _resolve_generic_argument(
+    arg: Any, origin_type: Any, memo: TypeCheckMemo, *, module: str | None = None
+) -> Any:
     # Builtin generics retain quoted names as plain strings. Look up names
     # without evaluating expressions or changing strings passed to check_type().
     if type(arg) is not str or not arg.isidentifier():
         return arg
 
-    module = memo._defining_module
+    module = module or memo._defining_module
     if module and module in sys.modules and arg in vars(sys.modules[module]):
         return vars(sys.modules[module])[arg]
 

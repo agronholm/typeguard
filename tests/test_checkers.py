@@ -1416,6 +1416,70 @@ class TestTypedDict:
         assert is_typeddict(DummyDict)
         assert not is_typeddict(dict)
 
+    def test_typed_dict_forward_ref_policy(self):
+        class Payload(TypedDict):
+            user: ForwardRef("MissingUser")
+            count: int
+
+        data = {"user": object(), "count": 1}
+        with pytest.raises(NameError, match="MissingUser"):
+            check_type(data, Payload, forward_ref_policy=ForwardRefPolicy.ERROR)
+        with pytest.warns(TypeHintWarning, match="MissingUser"):
+            check_type(data, Payload, forward_ref_policy=ForwardRefPolicy.WARN)
+
+        policy = ForwardRefPolicy.IGNORE
+        with pytest.raises(TypeCheckError, match="missing required key"):
+            check_type({"count": 1}, Payload, forward_ref_policy=policy)
+        with pytest.raises(TypeCheckError, match="value of key 'count'"):
+            check_type(dict(data, count="bad"), Payload, forward_ref_policy=policy)
+
+    @pytest.mark.parametrize("policy", [ForwardRefPolicy.IGNORE, ForwardRefPolicy.WARN])
+    @pytest.mark.parametrize("postponed", [False, True])
+    def test_unresolved_field_qualifiers(self, policy, postponed):
+        if postponed:
+            from .deferredmanual import OptionalUser, RequiredUser
+        else:
+            from typing_extensions import NotRequired, Required
+
+            class OptionalUser(TypedDict):
+                user: "NotRequired[MissingUser]"  # noqa: F821
+
+            class RequiredUser(TypedDict, total=False):
+                user: "Required[MissingUser]"  # noqa: F821
+
+        with (
+            pytest.warns(TypeHintWarning, match="MissingUser")
+            if policy is ForwardRefPolicy.WARN
+            else nullcontext()
+        ):
+            check_type({}, OptionalUser, forward_ref_policy=policy)
+            with pytest.raises(TypeCheckError, match='missing required key.*"user"'):
+                check_type({}, RequiredUser, forward_ref_policy=policy)
+
+    def test_inherited_quoted_field_qualifiers(self):
+        from .deferredmanual import OptionalUser, RequiredUser
+
+        class OptionalChild(OptionalUser):
+            pass
+
+        class RequiredChild(RequiredUser):
+            pass
+
+        check_type({}, OptionalChild, forward_ref_policy=ForwardRefPolicy.IGNORE)
+        with pytest.raises(TypeCheckError, match='missing required key.*"user"'):
+            check_type({}, RequiredChild, forward_ref_policy=ForwardRefPolicy.IGNORE)
+
+    def test_unresolved_nested_field_qualifiers(self):
+        import typing_extensions as te
+
+        class Payload(TypedDict):
+            user: "ReadOnly[Annotated[te.NotRequired[MissingUser], 'tag']]"  # noqa: F821
+            ids: "list[MissingId]"  # noqa: F821
+
+        check_type({"ids": []}, Payload, forward_ref_policy=ForwardRefPolicy.IGNORE)
+        with pytest.raises(TypeCheckError, match='missing required key.*"ids"'):
+            check_type({}, Payload, forward_ref_policy=ForwardRefPolicy.IGNORE)
+
     def test_typed_dict_with_forward_ref_from_external_module(self):
         """Regression test for #536: forward ref NameError in Python 3.14."""
         import tests.dummymodule
