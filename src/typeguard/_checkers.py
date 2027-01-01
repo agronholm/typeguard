@@ -1967,7 +1967,7 @@ def _apply_alias_substitution(hint: Any, bound: dict[Any, Any]) -> Any:
         inner = hint_args[0] if hint_args else None
         if inner in bound and isinstance(bound[inner], tuple):
             return bound[inner]
-        return hint
+        return origin[_substitute_type_parameters(inner, bound)]
     if isinstance(hint, typing_extensions.TypeVarTuple):
         return bound.get(hint, hint)
     if isinstance(hint, TypeVar):
@@ -2096,6 +2096,16 @@ def substitute_type_alias_args(alias: Any, args: tuple[Any, ...]) -> Any:
     params = getattr(value, "__parameters__", ())
     if not params:
         return value
+    elif (
+        get_origin(value) is tuple
+        and len(alias.__type_params__) == len(args)
+        and not any(isinstance(p, typing_extensions.TypeVarTuple) for p in params)
+        and any(get_origin(item) in _unpack_origins() for item in get_args(value))
+    ):
+        # Python 3.10 treats Unpack[tuple[T, ...]] as a TypeVar when
+        # subscribing the enclosing tuple. Reuse the field substitution fallback.
+        bindings = dict(zip(alias.__type_params__, args))
+        return _substitute_type_parameters(value, bindings)
     elif params == alias.__type_params__:
         try:
             return value[args]
