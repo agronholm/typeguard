@@ -280,7 +280,7 @@ class _TypeComparison:
         bindings, _ = _generic_field_bindings(cls, get_args(source), memo)
         fields = tuple(
             _substitute_type_parameters(hints.get(name, Any), bindings.get(name, {}))
-            for name in cls._fields
+            for name in getattr(cls, "_fields", ())
         )
         if dest is tuple:
             return self._tuple_args(fields, expected)
