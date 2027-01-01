@@ -1416,6 +1416,23 @@ class TestTypedDict:
         assert is_typeddict(DummyDict)
         assert not is_typeddict(dict)
 
+    def test_typed_dict_forward_ref_policy(self):
+        class Payload(TypedDict):
+            user: ForwardRef("MissingUser")
+            count: int
+
+        data = {"user": object(), "count": 1}
+        with pytest.raises(NameError, match="MissingUser"):
+            check_type(data, Payload, forward_ref_policy=ForwardRefPolicy.ERROR)
+        with pytest.warns(TypeHintWarning, match="MissingUser"):
+            check_type(data, Payload, forward_ref_policy=ForwardRefPolicy.WARN)
+
+        policy = ForwardRefPolicy.IGNORE
+        with pytest.raises(TypeCheckError, match="missing required key"):
+            check_type({"count": 1}, Payload, forward_ref_policy=policy)
+        with pytest.raises(TypeCheckError, match="value of key 'count'"):
+            check_type(dict(data, count="bad"), Payload, forward_ref_policy=policy)
+
     def test_typed_dict_with_forward_ref_from_external_module(self):
         """Regression test for #536: forward ref NameError in Python 3.14."""
         import tests.dummymodule

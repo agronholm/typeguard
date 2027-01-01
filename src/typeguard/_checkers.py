@@ -598,7 +598,11 @@ def check_typed_dict(  # noqa: C901
         metadata: tuple[Any, ...] = ()
         while True:
             if isinstance(annotation, ForwardRef):
-                annotation = evaluate_forwardref(annotation, memo)
+                annotation = resolve_forwardref(annotation, memo)
+                if annotation is UNRESOLVED_FORWARDREF:
+                    annotation = Any
+                    break
+
                 continue
 
             origin = get_origin(annotation)
