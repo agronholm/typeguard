@@ -274,6 +274,77 @@ class _TypeComparison:
             for actual, want in zip(source, target)
         )
 
+    @staticmethod
+    def _named_tuple_target(expected: tuple[Any, ...], size: int) -> tuple[Any, ...]:
+        """Match an unpacked target against the known length of a named tuple."""
+        # Python 3.10 represents typing.Tuple[()] with one empty argument.
+        if expected == ((),):
+            return ()
+        if len(expected) == 2 and expected[1] is Ellipsis:
+            return expected
+
+        try:
+            expanded = list(_iter_callable_args(list(expected)))
+        except TypeCheckError as exc:
+            raise TypeError(str(exc)) from exc
+
+        fields = [hint for hint, _ in expanded]
+        packs = [i for i, (_, variadic) in enumerate(expanded) if variadic]
+        if len(packs) > 1:
+            raise TypeError("cannot bind multiple variadic tuple packs")
+        if packs:
+            index = packs[0]
+            count = max(0, size - len(fields) + 1)
+            fields[index : index + 1] = [fields[index]] * count
+
+        return tuple(fields)
+
+    def _compare_named_tuple(
+        self, source: Any, dest: Any, expected: tuple[Any, ...]
+    ) -> bool | None:
+        cls = get_origin(source) or source
+        if not (
+            inspect.isclass(cls)
+            and issubclass(cls, tuple)
+            and isinstance(getattr(cls, "_fields", None), tuple)
+        ):
+            return None
+        if dest is not tuple and dest not in (
+            abc.Iterable,
+            abc.Collection,
+            abc.Sequence,
+            abc.Reversible,
+        ):
+            return None
+        # A subclass can add annotations that are not part of the tuple.
+        # Resolve the original fields without evaluating unrelated attributes.
+        owner = next((base for base in cls.__mro__ if "_fields" in vars(base)), cls)
+        memo = self.memo or TypeCheckMemo({}, {})
+        try:
+            try:
+                hints = get_type_hints(owner)
+            except NameError:
+                if self.memo is None:
+                    raise
+                hints = get_type_hints(owner, localns=memo.locals)
+        except NameError as exc:
+            raise TypeError(
+                f"expected a resolved type annotation, got {source!r}"
+            ) from exc
+
+        bindings, _ = _generic_field_bindings(cls, get_args(source), memo)
+        fields = tuple(
+            _substitute_type_parameters(hints.get(name, Any), bindings.get(name, {}))
+            for name in getattr(cls, "_fields", ())
+        )
+        if dest is tuple:
+            return self._tuple_args(
+                fields, self._named_tuple_target(expected, len(fields))
+            )
+        return len(expected) == 1 and all(
+            self.compare(field, expected[0]) for field in fields
+        )
+
     def _compare_args(self, source: Any, target: Any) -> bool:  # noqa: C901
         src = get_origin(source) or source
         dest = get_origin(target) or target
@@ -301,6 +372,10 @@ class _TypeComparison:
                 return (extra is None or self.compare(extra.hint, value)) and all(
                     self.compare(item.hint, value) for item in fields.values()
                 )
+
+        named_tuple = self._compare_named_tuple(source, dest, expected)
+        if named_tuple is not None:
+            return named_tuple
 
         # These concrete sequences have a known item type even when the
         # source has no type arguments.
