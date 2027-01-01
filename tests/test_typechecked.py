@@ -968,6 +968,68 @@ def test_reference_imported_name_from_method() -> None:
     A().foo()
 
 
+class TestNotImplemented:
+    def test_binary_magic_method(self):
+        @typechecked
+        class Money:
+            def __init__(self, amount: int):
+                self.amount = amount
+
+            def __add__(self, other: object) -> "Money":
+                if not isinstance(other, Money):
+                    return NotImplemented
+
+                return Money(self.amount + other.amount)
+
+            def __iadd__(self, other: object) -> Self:
+                return NotImplemented
+
+            def __eq__(self, other: object) -> bool:
+                return NotImplemented
+
+        class Reflected:
+            def __radd__(self, other):
+                return "reflected"
+
+        money = Money(1)
+        assert (money + Money(2)).amount == 3
+        assert money + Reflected() == "reflected"
+        assert money != 1
+        with pytest.raises(TypeError, match="unsupported operand type"):
+            money + 1
+
+        money += Money(2)
+        assert money.amount == 3
+
+    def test_rdivmod(self):
+        @typechecked
+        class Money:
+            def __rdivmod__(self, other: object) -> tuple[int, int]:
+                return NotImplemented
+
+        with pytest.raises(TypeError, match="unsupported operand type"):
+            divmod(1, Money())
+
+    def test_other_method(self):
+        @typechecked
+        class Money:
+            def cents(self) -> int:
+                return NotImplemented
+
+        pytest.raises(TypeCheckError, Money().cents).match(
+            r"the return value \(NotImplementedType\) is not an instance of"
+        )
+
+    def test_wrong_return_type(self):
+        @typechecked
+        class Money:
+            def __add__(self, other: object) -> Self:
+                return 1
+
+        with pytest.raises(TypeCheckError, match=r"the return value \(int\) is not"):
+            Money() + 1
+
+
 def test_getter_setter():
     """Regression test for #355."""
 

@@ -342,7 +342,7 @@ def check_return_type_internal(
         check_type_internal(retval, annotation, memo, seen=seen)
     except TypeCheckError as exc:
         # Allow NotImplemented if this is a binary magic method (__eq__() et al)
-        if retval is NotImplemented and annotation is bool:
+        if retval is NotImplemented:
             # This does (and cannot) not check if it's actually a method
             func_name = func_name.rsplit(".", 1)[-1]
             if func_name in BINARY_MAGIC_METHODS:

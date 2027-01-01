@@ -175,6 +175,7 @@ BINARY_MAGIC_METHODS = {
     "__radd__",
     "__rand__",
     "__rdiv__",
+    "__rdivmod__",
     "__rfloordiv__",
     "__rlshift__",
     "__rmatmul__",
