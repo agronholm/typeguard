@@ -11,6 +11,7 @@ from collections.abc import (
     KeysView,
     Mapping,
     MutableMapping,
+    Reversible,
     Sequence,
     ValuesView,
 )
@@ -488,3 +489,32 @@ def test_typeddict_compatibility_readonly_and_required() -> None:
 
     assert not is_type_compatible(ExplicitRequired, ReadLabel)
     assert not is_type_compatible(EmptyInfo, ExplicitRequired)
+
+
+@pytest.mark.parametrize(
+    "source,target,expected",
+    [
+        (MutableAge, Iterable[int], False),
+        (MutableAge, Iterable[str], True),
+        (MutableAge, Collection[int], False),
+        (MutableAge, Collection[object], True),
+        (MutableAge, Reversible[bytes], False),
+        (MutableAge, Reversible[str], True),
+        (MutableAge, Mapping[int, object], False),
+        (MutableAge, Mapping[str, str], False),
+        (MutableAge, Mapping[str, int], True),
+        (UserInfo, Mapping[str, str | int], True),
+        (UserInfo, Mapping[str, int], False),
+        (GenericItem[str], Mapping[str, str], True),
+        (GenericItem[int], Mapping[str, str], False),
+        (ExtraStrings, Mapping[str, str], True),
+        (ExtraStrings, Mapping[str, int], False),
+        (EmptyInfo, Mapping[str, int], True),
+        (UserInfo, Iterable, True),
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True])
+def test_typeddict_compatible_with_collections(
+    source: Any, target: Any, expected: bool, strict: bool
+) -> None:
+    assert is_type_compatible(source, target, strict=strict) is expected

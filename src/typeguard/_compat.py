@@ -262,6 +262,23 @@ class _TypeComparison:
         ):
             return True
 
+        if is_typeddict(src):
+            # TypedDict keys are always strings.
+            if dest in (abc.Iterable, abc.Collection, abc.Reversible):
+                return len(expected) == 1 and self.compare(str, expected[0])
+            if dest is abc.Mapping and len(expected) == 2:
+                fields, extra = _typeddict_fields(source, self.memo)
+                values = [item.hint for item in fields.values()]
+                if (
+                    extra is not None
+                    and getattr(src, "__extra_items__", NoExtraItems)
+                    is not NoExtraItems
+                ):
+                    values.append(extra.hint)
+                return self.compare(str, expected[0]) and all(
+                    self.compare(value, expected[1]) for value in values
+                )
+
         # These concrete sequences have a known item type even when the
         # source has no type arguments.
         if src is str:
