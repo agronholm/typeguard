@@ -274,7 +274,7 @@ def check_callable(  # noqa: C901
             # arguments that are always passed and the variadic part, if there is one
             num_expected_args = 0
             variadic_type: Any = _missing
-            for argument, variadic in _iter_callable_args(argument_types):
+            for argument, variadic in _iter_unpacked_args(argument_types):
                 if variadic:
                     variadic_type = argument
                 else:
@@ -811,8 +811,8 @@ def check_set(  # noqa: C901
                 raise
 
 
-def _iter_callable_args(
-    arguments: list[Any],
+def _iter_unpacked_args(
+    arguments: collections.abc.Sequence[Any],
 ) -> collections.abc.Iterator[tuple[Any, bool]]:
     # Keep ancestors local to each branch. The same pack can be used twice.
     pending: list[tuple[Any, dict[Any, Any]]] = [
@@ -958,15 +958,13 @@ def check_tuple(  # noqa: C901
         head: list[Any] = []
         tail: list[Any] = []
         variadic_type: Any = _missing
-        for param in tuple_params:
-            unpacked_args = _get_unpacked_tuple_args(param)
-            if unpacked_args is None:
-                unpacked_args = (param,)
-            elif unpacked_args and unpacked_args[-1] is Ellipsis:
-                variadic_type = unpacked_args[0]
-                continue
-
-            (head if variadic_type is _missing else tail).extend(unpacked_args)
+        for param, variadic in _iter_unpacked_args(tuple_params):
+            if variadic:
+                variadic_type = param
+            elif variadic_type is _missing:
+                head.append(param)
+            else:
+                tail.append(param)
 
         element_types: list[tuple[int, Any]]
         if variadic_type is _missing:
@@ -1969,7 +1967,7 @@ def _apply_alias_substitution(hint: Any, bound: dict[Any, Any]) -> Any:
         inner = hint_args[0] if hint_args else None
         if inner in bound and isinstance(bound[inner], tuple):
             return bound[inner]
-        return hint
+        return origin[_substitute_type_parameters(inner, bound)]
     if isinstance(hint, typing_extensions.TypeVarTuple):
         return bound.get(hint, hint)
     if isinstance(hint, TypeVar):
@@ -2098,6 +2096,16 @@ def substitute_type_alias_args(alias: Any, args: tuple[Any, ...]) -> Any:
     params = getattr(value, "__parameters__", ())
     if not params:
         return value
+    elif (
+        get_origin(value) is tuple
+        and len(alias.__type_params__) == len(args)
+        and not any(isinstance(p, typing_extensions.TypeVarTuple) for p in params)
+        and any(get_origin(item) in _unpack_origins() for item in get_args(value))
+    ):
+        # Python 3.10 treats Unpack[tuple[T, ...]] as a TypeVar when
+        # subscribing the enclosing tuple. Reuse the field substitution fallback.
+        bindings = dict(zip(alias.__type_params__, args))
+        return _substitute_type_parameters(value, bindings)
     elif params == alias.__type_params__:
         try:
             return value[args]

@@ -2430,6 +2430,37 @@ class TestTuple:
             TypeCheckError, check_type, (1,), annotated_type[Unpack[Pair]]
         ).match(r"tuple has wrong number of elements \(expected 2, got 1 instead\)")
 
+    def test_nested_unpack(self, annotated_type: Any):
+        row = annotated_type[str, Unpack[annotated_type[int, ...]]]
+        annotation = annotated_type[Unpack[row], bool]
+        check_type(("a", True), annotation)
+        check_type(("a", 1, 2, False), annotation)
+
+    def test_nested_unpack_bad_element(self, annotated_type: Any):
+        row = annotated_type[str, Unpack[annotated_type[int, ...]]]
+        annotation = annotated_type[Unpack[row], bool]
+        pytest.raises(TypeCheckError, check_type, ("a", "bad", True), annotation).match(
+            "item 1 of tuple is not an instance of int"
+        )
+
+    def test_nested_unpack_generic_alias(self, annotated_type: Any) -> None:
+        T = TypeVar("T")
+        Row = TypeAliasType(
+            "Row", annotated_type[str, Unpack[annotated_type[T, ...]]], type_params=(T,)
+        )
+        inner = annotated_type[Unpack[Row[int]]]
+        annotation = annotated_type[Unpack[inner], bool]
+        check_type(("a", True), annotation)
+        check_type(("a", 1, 2, False), annotation)
+        with pytest.raises(TypeCheckError, match="item 1 of tuple"):
+            check_type(("a", "bad", True), annotation)
+        with pytest.raises(TypeCheckError, match="item 2 of tuple"):
+            check_type(
+                ("a", 1, "bad", True),
+                annotation,
+                collection_check_strategy=CollectionCheckStrategy.ALL_ITEMS,
+            )
+
     def test_unpacked_typevartuple(self, annotated_type: Any):
         check_type((1, "a", 2.5), annotated_type[int, Unpack[Ts]])
 
@@ -2813,6 +2844,22 @@ class TestTypeAliasType:
     Swapped = TypeAliasType("Swapped", Dict[V, K], type_params=(K, V))
     Ts = TypeVarTuple("Ts")
     Variadic = TypeAliasType("Variadic", Tuple[Unpack[Ts]], type_params=(Ts,))
+
+    def test_nested_unpack_without_resubscription(self) -> None:
+        class TupleAlias(types.GenericAlias):
+            def __getitem__(self, item):
+                raise TypeError
+
+        Row = TypeAliasType(
+            "Row",
+            TupleAlias(tuple, (str, Unpack[tuple[self.V, ...]])),
+            type_params=(self.V,),
+        )
+        annotation = tuple[Unpack[Row[int]], bool]
+        check_type(("a", True), annotation)
+        check_type(("a", 1, False), annotation)
+        with pytest.raises(TypeCheckError, match="item 1 of tuple"):
+            check_type(("a", "bad", False), annotation)
 
     def test_parametrized_valid(self):
         check_type([1], self.Boxed[int])
