@@ -517,6 +517,34 @@ def _generic_field_bindings(
     return fields, local
 
 
+def _unresolved_typed_dict_field(
+    annotation: ForwardRef, origin_type: Any, memo: TypeCheckMemo
+) -> Any:
+    # Postponed annotations can hide the key qualifier from TypedDict itself.
+    # Recover it without evaluating the unresolved expression a second time.
+    node = ast.parse(annotation.__forward_arg__, mode="eval").body
+    while isinstance(node, ast.Subscript):
+        target = node.value
+        qualifier = None
+        if isinstance(target, ast.Name):
+            qualifier = _resolve_generic_argument(target.id, origin_type, memo)
+        elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+            module = _resolve_generic_argument(target.value.id, origin_type, memo)
+            if isinstance(module, types.ModuleType):
+                qualifier = vars(module).get(target.attr)
+
+        if qualifier is Required or qualifier is NotRequired:
+            return qualifier[Any]
+        elif qualifier is ReadOnly:
+            node = node.slice
+        elif qualifier is Annotated and isinstance(node.slice, ast.Tuple):
+            node = node.slice.elts[0]
+        else:
+            break
+
+    return Any
+
+
 def check_typed_dict(  # noqa: C901
     value: Any,
     origin_type: Any,
@@ -598,10 +626,13 @@ def check_typed_dict(  # noqa: C901
         metadata: tuple[Any, ...] = ()
         while True:
             if isinstance(annotation, ForwardRef):
-                annotation = resolve_forwardref(annotation, memo)
-                if annotation is UNRESOLVED_FORWARDREF:
-                    annotation = Any
-                    break
+                resolved = resolve_forwardref(annotation, memo)
+                if resolved is UNRESOLVED_FORWARDREF:
+                    annotation = _unresolved_typed_dict_field(
+                        annotation, origin_type, memo
+                    )
+                else:
+                    annotation = resolved
 
                 continue
 
