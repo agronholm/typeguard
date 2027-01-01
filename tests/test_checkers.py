@@ -2295,6 +2295,53 @@ class TestMutableSet:
         ).match("frozenset is not a mutable set")
 
 
+class TestUnpackedVarPositional:
+    @pytest.mark.parametrize(
+        "native",
+        [
+            pytest.param(False, id="unpack"),
+            pytest.param(
+                True,
+                id="star",
+                marks=pytest.mark.skipif(
+                    sys.version_info < (3, 11), reason="Requires Python 3.11"
+                ),
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "args, message",
+        [
+            pytest.param((1, "a"), None, id="match"),
+            pytest.param(
+                ("a", 1), "item 0 of tuple is not an instance of int", id="type"
+            ),
+            pytest.param((1,), "has wrong number of elements", id="length"),
+        ],
+    )
+    def test_unpacked_tuple(
+        self, native: bool, args: tuple[Any, ...], message: str | None
+    ) -> None:
+        # Iterating over a tuple type gives what "*tuple[int, str]" evaluates to
+        unpacked = next(iter(tuple[int, str])) if native else Unpack[tuple[int, str]]
+
+        # This is what "@typechecked" passes to the checker for "*args: <unpacked>"
+        if message is None:
+            check_type(args, tuple[unpacked, ...])
+        else:
+            with pytest.raises(TypeCheckError, match=message):
+                check_type(args, tuple[unpacked, ...])
+
+    def test_typechecked(self) -> None:
+        @typechecked
+        def func(*args: Unpack[tuple[int, str]]) -> None:
+            pass
+
+        func(1, "a")
+        with pytest.raises(TypeCheckError, match="has wrong number of elements"):
+            func(1)
+
+
 @pytest.mark.parametrize(
     "annotated_type",
     [
