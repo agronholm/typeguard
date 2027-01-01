@@ -142,6 +142,10 @@ the second is what the receiver accepts::
 A read-only sequence of integers can expose booleans. A mutable list of
 integers would allow a caller to insert an integer into a list of booleans.
 
+Tuple comparisons expand unpacked fields on either side. For example,
+``tuple[int, str]`` fits ``tuple[Unpack[tuple[int, ...]], str]``. The reverse
+does not hold because the unpacked part can contain zero or more integers.
+
 For two ``TypedDict`` types, the comparison checks required and optional keys,
 including the rules for closed dictionaries and typed extra items. A read-only
 field accepts a more specific value type. A mutable field must allow reading
