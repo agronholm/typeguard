@@ -1495,6 +1495,9 @@ def check_signature_compatible(  # noqa: C901
             f"should be a {protocol_type} method but it's an instance method"
         )
 
+    # Per the typing spec, "*args: Any, **kwargs: Any" (or the unannotated form) in
+    # the protocol stands for "...", so any further parameters are acceptable
+    is_gradual = _is_gradual_signature(protocol_sig)
     expected_varargs = any(
         param
         for param in protocol_sig.parameters.values()
@@ -1505,7 +1508,7 @@ def check_signature_compatible(  # noqa: C901
         for param in subject_sig.parameters.values()
         if param.kind is Parameter.VAR_POSITIONAL
     )
-    if expected_varargs and not has_varargs:
+    if expected_varargs and not has_varargs and not is_gradual:
         raise TypeCheckError("should accept variable positional arguments but doesn't")
 
     protocol_has_varkwargs = any(
@@ -1518,7 +1521,7 @@ def check_signature_compatible(  # noqa: C901
         for param in subject_sig.parameters.values()
         if param.kind is Parameter.VAR_KEYWORD
     )
-    if protocol_has_varkwargs and not subject_has_varkwargs:
+    if protocol_has_varkwargs and not subject_has_varkwargs and not is_gradual:
         raise TypeCheckError("should accept variable keyword arguments but doesn't")
 
     protocol_args = [
@@ -1602,7 +1605,7 @@ def check_signature_compatible(  # noqa: C901
 
     for protocol_arg, subject_arg in zip_longest(protocol_args, subject_args):
         if protocol_arg is None:
-            if subject_arg.name in subject_kwonlyargs:
+            if is_gradual or subject_arg.name in subject_kwonlyargs:
                 continue
             if subject_arg.default is Parameter.empty:
                 raise TypeCheckError("has too many mandatory positional arguments")
@@ -1685,15 +1688,35 @@ def check_signature_compatible(  # noqa: C901
                 f"has a mandatory argument ({name}) that is optional in the protocol"
             )
 
-    if extra_kwonlyargs := [
-        param.name
-        for param in subject_kwonlyargs.values()
-        if param.default is Parameter.empty and param.name not in protocol_kwonlyargs
-    ]:
+    if not is_gradual and (
+        extra_kwonlyargs := [
+            param.name
+            for param in subject_kwonlyargs.values()
+            if param.default is Parameter.empty
+            and param.name not in protocol_kwonlyargs
+        ]
+    ):
         raise TypeCheckError(
             "has mandatory keyword-only arguments not present in the protocol: "
             + ", ".join(extra_kwonlyargs)
         )
+
+
+def _is_any_annotation(annotation: Any) -> bool:
+    if annotation in (Parameter.empty, Any, typing_extensions.Any):
+        return True
+
+    # Python 3.14+ reads the protocol signature with string annotations
+    return isinstance(annotation, str) and annotation.rpartition(".")[2] == "Any"
+
+
+def _is_gradual_signature(sig: inspect.Signature) -> bool:
+    kinds = {
+        param.kind: param.annotation
+        for param in sig.parameters.values()
+        if param.kind in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+    }
+    return len(kinds) == 2 and all(map(_is_any_annotation, kinds.values()))
 
 
 class _ProtocolCheckMemo(TypeCheckMemo):

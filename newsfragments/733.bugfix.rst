@@ -1,0 +1,1 @@
+Fixed protocol checks rejecting implementations of methods declared with ``*args: Any, **kwargs: Any`` (or unannotated ``*args, **kwargs``), which the typing spec treats as ``...``

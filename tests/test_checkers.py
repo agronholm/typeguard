@@ -4629,6 +4629,51 @@ class TestProtocol:
             f"accept variable keyword arguments but doesn't"
         )
 
+    def test_gradual_varargs_and_kwargs(self) -> None:
+        class AnnotatedProtocol(Protocol):
+            def meth(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            def __call__(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+        class UnannotatedProtocol(Protocol):
+            def meth(self, *args, **kwargs) -> None:
+                pass
+
+            def __call__(self, *args, **kwargs) -> None:
+                pass
+
+        class StringAnnotatedProtocol(Protocol):
+            def meth(self, *args: "Any", **kwargs: "Any") -> None:
+                pass
+
+        class Foo:
+            def meth(self, x: int, *, key: str) -> None:
+                pass
+
+            def __call__(self) -> None:
+                pass
+
+        check_type(Foo(), AnnotatedProtocol)
+        check_type(Foo(), UnannotatedProtocol)
+        check_type(Foo(), StringAnnotatedProtocol)
+
+    def test_gradual_signature_keeps_leading_arguments(self) -> None:
+        class MyProtocol(Protocol):
+            def meth(self, x: int, /, *args: Any, **kwargs: Any) -> None:
+                pass
+
+        class Foo:
+            def meth(self) -> None:
+                pass
+
+        pytest.raises(TypeCheckError, check_type, Foo(), MyProtocol).match(
+            f"^{qualified_name(Foo)} is not compatible with the "
+            f"{MyProtocol.__qualname__} protocol because its 'meth' method has too "
+            f"few positional arguments"
+        )
+
     def test_missing_kwarg(self) -> None:
         class MyProtocol(Protocol):
             def meth(self, *, x: str) -> None:
