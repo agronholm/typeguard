@@ -209,6 +209,9 @@ class TransformMemo:
         init=False, default_factory=lambda: defaultdict(dict)
     )
     has_yield_expressions: bool = field(init=False, default=False)
+    #: ``True`` if this is a generator function whose return annotation is not
+    #: recognizably a generator type (e.g. an alias of one)
+    is_opaque_generator: bool = field(init=False, default=False)
     has_return_expressions: bool = field(init=False, default=False)
     memo_var_name: Name | None = field(init=False, default=None)
     should_instrument: bool = field(init=False, default=True)
@@ -1103,6 +1106,7 @@ class TypeguardTransformer(NodeTransformer):
                                 items[2]
                             )
                 else:
+                    new_memo.is_opaque_generator = detector.contains_yields
                     new_memo.return_annotation = self._convert_annotation(
                         return_annotation
                     )
@@ -1500,12 +1504,7 @@ class TypeguardTransformer(NodeTransformer):
                 return_node = Return(
                     Call(
                         func_name,
-                        [
-                            self._memo.joined_path,
-                            Constant(None),
-                            self._memo.return_annotation,
-                            self._memo.get_memo_name(),
-                        ],
+                        self._return_check_args(Constant(None)),
                         [],
                     )
                 )
@@ -1600,6 +1599,19 @@ class TypeguardTransformer(NodeTransformer):
     ) -> FunctionDef | AsyncFunctionDef | None:
         return self.visit_FunctionDef(node)
 
+    def _return_check_args(self, retval: expr) -> list[expr]:
+        assert self._memo.return_annotation
+        args: list[expr] = [
+            self._memo.joined_path,
+            retval,
+            self._memo.return_annotation,
+            self._memo.get_memo_name(),
+        ]
+        if self._memo.is_opaque_generator:
+            args.append(Constant(True))
+
+        return args
+
     def visit_Return(self, node: Return) -> Return:
         """This injects type checks into "return" statements."""
         self.generic_visit(node)
@@ -1607,6 +1619,9 @@ class TypeguardTransformer(NodeTransformer):
             self._memo.return_annotation
             and self._memo.should_instrument
             and not self._memo.is_ignored_name(self._memo.return_annotation)
+            # An async generator can only have bare returns, and adding a value to one
+            # is a syntax error
+            and not (self._memo.is_async and self._memo.is_opaque_generator)
         ):
             func_name = self._get_import(
                 "typeguard._functions", "check_return_type_internal"
@@ -1616,12 +1631,7 @@ class TypeguardTransformer(NodeTransformer):
             node = Return(
                 Call(
                     func_name,
-                    [
-                        self._memo.joined_path,
-                        retval,
-                        self._memo.return_annotation,
-                        self._memo.get_memo_name(),
-                    ],
+                    self._return_check_args(retval),
                     [],
                 )
             )

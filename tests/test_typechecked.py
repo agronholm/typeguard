@@ -24,10 +24,12 @@ from typing import (
     Iterator,
     List,
     NoReturn,
+    TypeVar,
 )
 from unittest.mock import Mock
 
 import pytest
+from typing_extensions import TypeAliasType
 
 from typeguard import (
     InstrumentationWarning,
@@ -43,6 +45,10 @@ if sys.version_info >= (3, 11):
     from typing import Never, Self
 else:
     from typing_extensions import Never, Self
+
+T = TypeVar("T")
+AsyncNumbers = TypeAliasType("AsyncNumbers", AsyncIterator[int])
+Summarizer = TypeAliasType("Summarizer", Generator[int, None, str])
 
 
 class TestCoroutineFunction:
@@ -262,6 +268,46 @@ class TestGenerator:
 
             exc.match(r"the yielded value \(str\) is not an instance of int")
 
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            pytest.param(Iterator[int], id="plain"),
+            pytest.param(TypeAliasType("Numbers", Iterator[int]), id="aliastype"),
+            pytest.param(
+                Annotated[TypeAliasType("Numbers", Iterable[int]), "x"],
+                id="annotated",
+            ),
+            pytest.param(
+                TypeAliasType("Gen", Generator[T, None, None], type_params=(T,))[int],
+                id="parametrized",
+            ),
+        ],
+    )
+    def test_generator_aliased_annotation(self, annotation):
+        @typechecked
+        def genfunc() -> annotation:
+            yield 1
+
+        @typechecked
+        def bare_return() -> annotation:
+            yield 1
+            return
+
+        assert list(genfunc()) == [1]
+        assert list(bare_return()) == [1]
+
+    def test_generator_aliased_return_type(self):
+        @typechecked
+        def genfunc(value: object) -> Summarizer:
+            yield 1
+            return value
+
+        assert list(genfunc("foo")) == [1]
+        with pytest.raises(TypeCheckError) as exc:
+            list(genfunc(2))
+
+        exc.match(r"the return value \(int\) is not an instance of str")
+
 
 class TestAsyncGenerator:
     def test_async_generator_bare(self):
@@ -435,6 +481,17 @@ class TestAsyncGenerator:
                 next(func().__anext__().__await__())
 
             exc.match(r"the yielded value \(str\) is not an instance of int")
+
+    def test_async_generator_aliased_annotation(self):
+        @typechecked
+        async def genfunc() -> AsyncNumbers:
+            yield 1
+            return
+
+        async def run() -> list:
+            return [value async for value in genfunc()]
+
+        assert asyncio.run(run()) == [1]
 
 
 def test_unresolvable_quoted_return_annotation_location():
