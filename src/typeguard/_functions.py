@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import collections.abc
 import sys
 import warnings
 from collections.abc import Callable as ABCCallable
@@ -24,6 +25,7 @@ from ._checkers import (
     UNRESOLVED_FORWARDREF,
     check_type_internal,
     resolve_forwardref,
+    resolve_generator_type,
 )
 from ._config import (
     CollectionCheckStrategy,
@@ -325,11 +327,23 @@ def check_return_type_internal(
     retval: T,
     annotation: Any,
     memo: TypeCheckMemo,
+    is_generator: bool = False,
 ) -> T:
     if _suppression.is_suppressed():
         return retval
 
     annotation, seen = _resolve_annotation(annotation, memo)
+    # In a generator function, an annotation that was not recognized as a generator
+    # type when the code was instrumented can still turn out to be an alias of one
+    if is_generator and (generator_type := resolve_generator_type(annotation, memo)):
+        # Like with an unaliased annotation, only Generator declares a return type
+        origin_type, args = generator_type
+        return_type = Any
+        if origin_type is collections.abc.Generator and len(args) == 3:
+            return_type = args[2]
+
+        annotation, seen = _resolve_annotation(return_type, memo)
+
     if annotation is NoReturn or annotation is Never:
         exc = TypeCheckError(f"{func_name}() was declared never to return but it did")
         if memo.config.typecheck_fail_callback:

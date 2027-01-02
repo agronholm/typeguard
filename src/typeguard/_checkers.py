@@ -2166,6 +2166,61 @@ def substitute_type_alias_args(alias: Any, args: tuple[Any, ...]) -> Any:
     return value[tuple(typevar_map.get(param, param) for param in params)]
 
 
+generator_origin_types = (
+    collections.abc.Generator,
+    collections.abc.Iterator,
+    collections.abc.Iterable,
+    collections.abc.AsyncGenerator,
+    collections.abc.AsyncIterator,
+    collections.abc.AsyncIterable,
+)
+
+
+def resolve_generator_type(  # noqa: C901
+    annotation: Any, memo: TypeCheckMemo
+) -> tuple[Any, tuple[Any, ...]] | None:
+    """
+    Look through type aliases and ``Annotated`` for a generator type.
+
+    :return: the generator ABC and its type arguments, or ``None`` if the annotation
+        does not resolve to a generator type
+    """
+    seen: set[Any] = set()
+    seen_aliases: set[tuple[int, tuple[Any, ...]]] = set()
+    while True:
+        origin_type = get_origin(annotation)
+        if isinstance(annotation, ForwardRef):
+            if annotation in seen:
+                return None
+
+            seen.add(annotation)
+            annotation = resolve_forwardref(annotation, memo)
+            if annotation is UNRESOLVED_FORWARDREF:
+                return None
+        elif origin_type is Annotated:
+            annotation = get_args(annotation)[0]
+        elif type(origin_type) in type_alias_types and get_args(annotation):
+            annotation = _expand_parametrized_aliases(annotation, seen_aliases)
+            if annotation is _missing:
+                return None
+        elif type(annotation) in type_alias_types:
+            if annotation in seen:
+                return None
+
+            seen.add(annotation)
+            annotation = annotation.__value__
+        else:
+            break
+
+    if origin_type is None:
+        origin_type = annotation
+
+    if origin_type in generator_origin_types:
+        return origin_type, get_args(annotation)
+
+    return None
+
+
 def check_type_internal(  # noqa: C901
     value: Any,
     annotation: Any,

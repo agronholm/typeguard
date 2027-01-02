@@ -94,7 +94,12 @@ from typeguard import (
     suppress_type_checks,
     typechecked,
 )
-from typeguard._checkers import _sentinel_types, checker_lookup_functions, is_typeddict
+from typeguard._checkers import (
+    _sentinel_types,
+    checker_lookup_functions,
+    is_typeddict,
+    resolve_generator_type,
+)
 from typeguard._utils import qualified_name
 
 from . import (
@@ -5530,3 +5535,42 @@ def test_argname_fail_callback():
 def test_autospecced_spooled_temporary_file_io():
     value = create_autospec(tempfile.SpooledTemporaryFile, instance=True)
     check_type(value, IO)
+
+
+class TestResolveGeneratorType:
+    @pytest.mark.parametrize(
+        "annotation, expected",
+        [
+            pytest.param(
+                TypeAliasType("Bare", collections.abc.Iterator),
+                (collections.abc.Iterator, ()),
+                id="unsubscripted",
+            ),
+            pytest.param(
+                TypeAliasType("Quoted", ForwardRef("collections.abc.Iterator[int]")),
+                (collections.abc.Iterator, (int,)),
+                id="forwardref",
+            ),
+            pytest.param(int, None, id="not_a_generator"),
+        ],
+    )
+    def test_resolve(self, annotation, expected):
+        memo = TypeCheckMemo(globals(), {})
+        assert resolve_generator_type(annotation, memo) == expected
+
+    def test_unresolvable_forwardref(self):
+        annotation = TypeAliasType("Missing", ForwardRef("DoesNotExist"))
+        with pytest.warns(TypeHintWarning):
+            assert resolve_generator_type(annotation, TypeCheckMemo({}, {})) is None
+
+    def test_forwardref_cycle(self):
+        memo = TypeCheckMemo({"Loop": ForwardRef("Loop")}, {})
+        assert resolve_generator_type(ForwardRef("Loop"), memo) is None
+
+    @pytest.mark.skipif(sys.version_info < (3, 12), reason="Requires PEP 695")
+    def test_alias_cycle(self):
+        namespace: dict = {}
+        exec("type Itself = Itself\ntype Same[T] = Same[T]", namespace)  # noqa: S102
+        memo = TypeCheckMemo({}, {})
+        assert resolve_generator_type(namespace["Itself"], memo) is None
+        assert resolve_generator_type(namespace["Same"][int], memo) is None
